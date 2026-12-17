@@ -9,7 +9,8 @@ export type PageRoute =
   | 'teacher-dashboard'
   | 'admin-dashboard'
   | 'quran'
-  | 'contact';
+  | 'contact'
+  | 'secret-admin-setup';
 
 export type CourseId = 'noor-albayan' | 'tuhfat-alatfal' | 'tajweed-correction';
 
@@ -469,7 +470,7 @@ export interface CreateManagedAccountPayload {
   email?: string;
   password?: string;
   confirmPassword?: string;
-  role: 'teacher' | 'manager';
+  role: 'teacher' | 'manager' | 'admin';
   provisioningMode?: 'direct_password' | 'setup_link';
   canManageManagers?: boolean;
   requiresApproval?: boolean;

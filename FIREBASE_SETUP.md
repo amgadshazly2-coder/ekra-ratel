@@ -27,21 +27,20 @@
 
 ---
 
-## 2. إنشاء حساب المدير الرسمي الأول (Admin Bootstrap)
+## 2. إنشاء حساب المدير الرسمي الأول (تأسيس لمرة واحدة)
 
-لا يسمح النظام بتسجيل حساب مدير من الواجهة العامة ولا يحتوي الكود المصدري على أي بريد إلكتروني أو كلمة مرور إدارية مدمجة.
+لا يسمح النظام بتسجيل حساب مدير أو معلم من الواجهة العامة ولا يحتوي الكود المصدري على أي بريد إلكتروني أو كلمة مرور أو مفتاح تأسيس مدمج.
 
-يتم إنشاء الحساب الإداري الأول (أو تحديث صلاحياته بشكل آمن ومُتكرّر Idempotent دون تكرار الحساب) عبر السكربت المحلي:
+تتوفر طريقتان معتمدتان لإنشاء أول مدير عبر Firebase Admin SDK:
 
-`scripts/bootstrap-admin.ts`
+### الطريقة الأولى: الصفحة السرية `/secret-admin-setup` (من الخادم والواجهة)
+1. أضف متغير البيئة `ADMIN_SETUP_SECRET` على الخادم (في Vercel Environment Variables أو `.env` محلياً — **ممنوع** إضافته بلاحقة `VITE_`).
+2. أضف `FIREBASE_SERVICE_ACCOUNT_JSON` (أو `GOOGLE_APPLICATION_CREDENTIALS` محلياً) لتمكين Firebase Admin SDK.
+3. افتح المسار `/secret-admin-setup` (غير ظاهر في أي قائمة عامة).
+4. أدخل: الاسم بالكامل، البريد الإلكتروني، كلمة المرور، تأكيد كلمة المرور، ومفتاح التأسيس السري (`ADMIN_SETUP_SECRET`).
+5. ينفذ الخادم معاملة ذرية في Firestore (`/systemState/adminBootstrap`) تنشئ حساب المدير وتضبط Claims (`{ role: 'admin', admin: true, superAdmin: true, canManageManagers: true }`) ثم تغلق التأسيس نهائياً لتظهر رسالة: `تم إغلاق مرحلة التأسيس، يرجى تسجيل الدخول.`
 
-### المتطلبات المسبقة:
-1. تنزيل ملف **Service Account JSON** من:
-   `Firebase Console → Project Settings → Service accounts → Generate new private key`
-2. حفظ الملف في مكان آمن **خارج** مجلد الكود المصدري (ولا ترفعه إلى Git أبداً).
-
-### خطوات التشغيل:
-#### الطريقة أ (عبر متغيرات البيئة):
+### الطريقة الثانية: سكربت الطرفية (`scripts/bootstrap-admin.ts`)
 ```bash
 export GOOGLE_APPLICATION_CREDENTIALS="/path/to/service-account.json"
 export ADMIN_EMAIL="admin@yourdomain.com"
@@ -50,48 +49,28 @@ export ADMIN_DISPLAY_NAME="مدير الأكاديمية الرسمي"
 npm run bootstrap:admin
 ```
 
-#### الطريقة ب (الإدخال التفاعلي الآمن بدون حفظ كلمة المرور في سجل الطرفية):
-```bash
-export GOOGLE_APPLICATION_CREDENTIALS="/path/to/service-account.json"
-npm run bootstrap:admin
-```
-سيطلب منك السكربت إدخال البريد الإلكتروني واسم العرض وكلمة المرور بشكل مخفي.
+---
 
-### ماذا ينفذ السكربت تلقائياً؟
-1. يتحقق من وجود الحساب في Firebase Auth عبر البريد: إن وُجد يحدّثه بدون تكرار، وإن لم يوجد ينشئه مع `emailVerified: true`.
-2. يضبط **Firebase Custom Claims**: `{ role: 'admin', admin: true }`.
-3. ينشئ/يحدّث المستندات التالية في قاعدة `ai-studio-fc79b8ef-f04c-4506-b462-169f1f0e55f3`:
-   - `/admins/{uid}`
-   - `/users/{uid}` (`role: 'admin'`, `accountStatus: 'approved'`)
-   - `/users/{uid}/private/info`
-   - سجل غير قابل للتعديل في `/auditLogs`
+## 3. نظام الدخول الموحد وإدارة الحسابات
 
-> **ملاحظة:** بعد تشغيل السكربت، سجّل الدخول من صفحة البوابة الإدارية (`/admin` أو بوابة الدخول بالبريد وكلمة المرور) باستخدام البريد وكلمة المرور المحددين. عند وجود جلسة سابقة في المتصفح، يتم تحديث الـ ID Token تلقائياً (`getIdTokenResult(true)`) لقراءة الـ Custom Claims الجديدة.
+- **نموذج الدخول الموحد في الصفحة الرئيسية (`#unified-login-card`):**
+  - نقطة دخول واحدة لجميع الأدوار (الطلاب، المعلمين، والمديرين) بالبريد الإلكتروني وكلمة المرور (`/api/auth/login` أو Firebase Auth) أو عبر Google Sign-In.
+  - يعتمد التوجيه التلقائي حصرياً على **Firebase Custom Claims** ومستندات Firestore الموثقة دون أي اختيار للدور من المتصفح.
+- **إدارة المستخدمين والمديرين والمعلمين والطلاب داخل لوحة المدير (`/admin`):**
+  - **إضافة مدير** / **إضافة معلم** وإنشاء روابط التفعيل أو الدعوات أحادية الاستخدام عبر الخادم فقط.
+  - بحث، فلترة، تعديل، تفعيل/إيقاف، إعادة تعيين كلمة المرور، وحذف الحسابات مع تنظيف السجلات المرتبطة.
 
 ---
 
-## 3. نظام الدخول الموحد والمدخل الإداري السري وإدارة الحسابات
+## 4. نشر قواعد الأمان (`firestore.rules`) وإعداد صلاحيات الخادم وVercel
 
-- **صفحة تسجيل الدخول الموحدة (`#auth` والبطاقة الرئيسية):**
-  - صفحة واحدة لجميع المستخدمين (الطلاب، المعلمين، والإدارة) تدعم الدخول عبر **اسم المستخدم أو البريد الإلكتروني** وكلمة المرور (`/api/auth/login`) أو Google Sign-In.
-  - لا يُسمح مطلقاً باختيار الدور من شاشة الدخول؛ يتعرف النظام تلقائياً على الدور من **Firebase Custom Claims** (ثم `/admins/{uid}` و`/users/{uid}`) ويوجه كل مستخدم تلقائياً إلى لوحته (`student-dashboard` / `teacher-dashboard` / `admin-dashboard`).
-- **المدخل الإداري السري (مخفي تماماً عن الزوار والطلاب والمعلمين):**
-  1. **الرابط الإداري السري:** `/secure-admin` (غير ظاهر في القوائم أو الروابط العامة).
-  2. **الضغط المتتالي على الشعار أو اسم الأكاديمية:** 10 ضغطات متتالية خلال 5 ثوانٍ على شعار «اقرأ ورتّل» في شريط التنقل أو الصفحة الرئيسية أو التذييل (يعمل على الكمبيوتر والموبايل وتُصفّر المهلة تلقائياً عند التوقف).
-  - تفتح الطريقتان نافذة التحقق الإداري المحمية بحد أقصى لمحاولات الدخول (Rate Limiting: 5 محاولات كل 15 دقيقة) وملف تعريف ارتباط موقّع (`HttpOnly` HMAC-SHA256) ومقصورة حصراً على حسابات المديرين المعتمدين (`403` للمعلمين والطلاب).
-  - بعد التحقق من الخادم، تتيح النافذة: إنشاء حساب مدير أو معلم، تحديد `username` وكلمة المرور، تعديل البيانات، إعادة تعيين كلمة المرور، تفعيل/تعطيل الحساب، حذف الحساب، والبحث والفلترة.
-
----
-
-## 4. نشر قواعد الأمان (`firestore.rules`) وإعداد صلاحيات الخادم
-
-### صلاحيات IAM المطلوبة لخادم إدارة الحسابات (Admin & Username APIs):
-لكي يعمل خادم Node/Express (`/api/admin/accounts`, `/api/auth/login`, `/api/secure-admin/login`) مع Firebase Admin SDK:
-- **في بيئة المعاينة السحابية:** امنح حساب الخدمة `ais-sandbox@ais-europe-west2-6b5052b174884.iam.gserviceaccount.com` الأدوار:
+### صلاحيات IAM المطلوبة لخادم إدارة الحسابات:
+لكي يعمل خادم Express (`/api/secret-admin-setup/*`, `/api/admin/accounts`, `/api/auth/login`) مع Firebase Admin SDK:
+- **في بيئة المعاينة السحابية:** امنح حساب الخدمة `ais-sandbox@ais-europe-west2-63beb9ad9a794.iam.gserviceaccount.com` الأدوار:
   - `roles/firebaseauth.admin` (Firebase Authentication Admin)
   - `roles/datastore.user` (Cloud Datastore / Firestore User)
   على المشروع `gen-lang-client-0387679680`.
-- **في التشغيل المستقل / الإنتاج (مثل Vercel):** وفّر متغير `GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json` أو `FIREBASE_SERVICE_ACCOUNT_JSON` مع `SESSION_SECRET` لتوقيع جلسة البوابة الإدارية.
+- **في Vercel أو التشغيل المستقل:** أضف `FIREBASE_SERVICE_ACCOUNT_JSON` و`ADMIN_SETUP_SECRET` و`SESSION_SECRET` (راجع `VERCEL_AND_ENV_SETUP.md`).
 
 ### نشر قواعد Firestore:
 ```bash
@@ -107,14 +86,16 @@ npm run lint
 npm run build
 ```
 
-### متغيرات البيئة المطلوبة للخادم (`server.ts` - للبث المباشر Agora):
-راجع `.env.example`:
-- `AGORA_APP_ID`
-- `AGORA_APP_CERTIFICATE`
-- `AGORA_MONTHLY_LIMIT_MINUTES` (افتراضياً `10000`)
+### متغيرات البيئة (راجع `.env.example` و`VERCEL_AND_ENV_SETUP.md`):
+- `ADMIN_SETUP_SECRET`
+- `FIREBASE_SERVICE_ACCOUNT_JSON` (أو `GOOGLE_APPLICATION_CREDENTIALS`)
+- `SESSION_SECRET`
+- `FIREBASE_API_KEY`
+- `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`, `AGORA_MONTHLY_LIMIT_MINUTES`
 
 لتشغيل التطبيق في الإنتاج:
 ```bash
 npm run build
 npm run start
 ```
+

@@ -701,6 +701,11 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    // Server-only bootstrap & internal state lock: never readable or writable from client SDKs
+    match /systemState/{stateId} {
+      allow read, write: if false;
+    }
+
     match /courses/{courseId} {
       allow get, list: if true;
       allow create: if isManagerOrAdmin() && isValidId(courseId) && isValidCourse(incoming()) && incoming().updatedAt == request.time;

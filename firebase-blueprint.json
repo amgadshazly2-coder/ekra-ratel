@@ -477,6 +477,21 @@
         "acceptedByUid": { "type": "string", "maxLength": 128 }
       },
       "required": ["inviteId", "email", "fullName", "role", "tokenHash", "status", "invitedByUid", "invitedByEmail", "createdAt", "expiresAt"]
+    },
+    "SystemState": {
+      "title": "SystemState",
+      "description": "Server-only internal lock and initialization state (such as one-time admin bootstrap completion).",
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "enum": ["in_progress", "completed"] },
+        "initialized": { "type": "boolean" },
+        "completed": { "type": "boolean" },
+        "adminUid": { "type": "string", "maxLength": 128 },
+        "adminEmail": { "type": "string", "format": "email", "maxLength": 150 },
+        "claimedAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["status", "initialized", "completed"]
     }
   },
   "firestore": {
@@ -567,6 +582,10 @@
     "/accountInvitations/{inviteId}": {
       "schema": { "$ref": "#/entities/AccountInvitation" },
       "description": "Single-use expiring invitations managed strictly by trusted backend Admin SDK."
+    },
+    "/systemState/{stateId}": {
+      "schema": { "$ref": "#/entities/SystemState" },
+      "description": "Server-only internal lock and bootstrap completion documents (all client reads/writes denied)."
     }
   }
 }

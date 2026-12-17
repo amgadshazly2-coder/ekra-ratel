@@ -21,6 +21,7 @@ import { TeacherDashboard } from './pages/TeacherDashboard';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { QuranReaderPage } from './pages/QuranReaderPage';
 import { ContactPage } from './pages/ContactPage';
+import { SecretAdminSetupPage } from './pages/SecretAdminSetupPage';
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -108,6 +109,8 @@ const AppShell: React.FC = () => {
         return <QuranReaderPage />;
       case 'contact':
         return <ContactPage />;
+      case 'secret-admin-setup':
+        return <SecretAdminSetupPage />;
       default:
         return <HomePage />;
     }

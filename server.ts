@@ -5,6 +5,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
+import { pathToFileURL } from 'url';
 import { initializeApp, getApps, getApp, cert, applicationDefault } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
@@ -31,7 +32,9 @@ const { RtcTokenBuilder, RtcRole } = require('agora-token') as {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+const firebaseConfigPath = fs.existsSync(path.resolve(__dirname, 'firebase-applet-config.json'))
+  ? path.resolve(__dirname, 'firebase-applet-config.json')
+  : path.resolve(process.cwd(), 'firebase-applet-config.json');
 const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8')) as {
   projectId: string;
   apiKey?: string;
@@ -52,6 +55,14 @@ const RATE_LIMIT_PATH = '/tmp/iqra_rate_limit.json';
 const SESSION_COOKIE_NAME = 'iqra_admin_sess';
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32);
 
+function parseServiceAccountJson(rawJson: string) {
+  const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+  if (typeof parsed.private_key === 'string') {
+    parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+  }
+  return parsed;
+}
+
 function initAdminAppInstance() {
   if (getApps().length > 0) return getApp();
   const inlineOrPathSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
@@ -60,14 +71,14 @@ function initAdminAppInstance() {
       ? inlineOrPathSa
       : fs.readFileSync(path.resolve(process.cwd(), inlineOrPathSa), 'utf-8');
     return initializeApp({
-      credential: cert(JSON.parse(jsonString)),
+      credential: cert(parseServiceAccountJson(jsonString)),
       projectId: FIREBASE_PROJECT_ID,
     });
   }
   const gacPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
   if (gacPath) {
     return initializeApp({
-      credential: cert(JSON.parse(fs.readFileSync(path.resolve(process.cwd(), gacPath), 'utf-8'))),
+      credential: cert(parseServiceAccountJson(fs.readFileSync(path.resolve(process.cwd(), gacPath), 'utf-8'))),
       projectId: FIREBASE_PROJECT_ID,
     });
   }
@@ -440,7 +451,7 @@ interface RateLimitEntry {
   resetAt: number;
 }
 
-type RateLimitScope = 'secure_admin' | 'unified_auth';
+type RateLimitScope = 'secure_admin' | 'unified_auth' | 'secret_setup';
 
 const rateLimitMemory = new Map<string, RateLimitEntry>();
 let rateLimitLoaded = false;
@@ -489,7 +500,7 @@ function getClientIp(req: express.Request): string {
 }
 
 function getRateLimitBounds(scope: RateLimitScope): { windowMs: number; maxPerTarget: number; maxPerIp: number } {
-  if (scope === 'secure_admin') {
+  if (scope === 'secure_admin' || scope === 'secret_setup') {
     return { windowMs: 15 * 60 * 1000, maxPerTarget: 5, maxPerIp: 15 };
   }
   return { windowMs: 15 * 60 * 1000, maxPerTarget: 10, maxPerIp: 30 };
@@ -912,10 +923,267 @@ async function resolveAuthoritativeRoleForLogin(
   return { role: 'student', accountStatus: accountStatus || 'pending' };
 }
 
-async function startServer(): Promise<void> {
+async function checkFirstAdminInitialized(): Promise<boolean> {
+  const [bootstrapSnap, adminsSnap, adminUsersSnap] = await Promise.all([
+    adminDb.collection('systemState').doc('adminBootstrap').get(),
+    adminDb.collection('admins').limit(1).get(),
+    adminDb.collection('users').where('role', '==', 'admin').limit(1).get(),
+  ]);
+  const bootData = bootstrapSnap.exists ? bootstrapSnap.data() : undefined;
+  return Boolean(
+    bootData?.completed === true ||
+      bootData?.initialized === true ||
+      !adminsSnap.empty ||
+      !adminUsersSnap.empty
+  );
+}
+
+export function createApiApp(): express.Express {
   const app = express();
   app.set('trust proxy', true);
   app.use(express.json({ limit: '32kb' }));
+
+  // ------------------------------------------------------------------
+  // Secret First-Admin Bootstrap API (/secret-admin-setup)
+  // ------------------------------------------------------------------
+  app.get('/api/secret-admin-setup/status', async (_req, res) => {
+    try {
+      const secretConfigured = Boolean((process.env.ADMIN_SETUP_SECRET || '').trim());
+      const initialized = await checkFirstAdminInitialized();
+      res.json({
+        initialized,
+        setupEnabled: !initialized && secretConfigured,
+        secretConfigured,
+      });
+    } catch (err) {
+      const mapped = handleAdminSdkError(err);
+      res.status(mapped.status).json({
+        initialized: false,
+        setupEnabled: false,
+        code: mapped.code,
+        message: mapped.message,
+      });
+    }
+  });
+
+  app.post('/api/secret-admin-setup', async (req, res) => {
+    const ip = getClientIp(req);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    let lockAcquired = false;
+    let createdAuthUid: string | null = null;
+    const bootstrapRef = adminDb.collection('systemState').doc('adminBootstrap');
+
+    try {
+      assertSameOrigin(req);
+
+      const rateCheck = checkRateLimit('secret_setup', ip, email || 'bootstrap');
+      if (rateCheck.blocked) {
+        res.status(429).json({
+          code: 'RATE_LIMITED',
+          retryAfterSeconds: rateCheck.retryAfterSeconds,
+          message: `تم تجاوز الحد المسموح لمحاولات التأسيس. يرجى الانتظار ${Math.ceil(
+            rateCheck.retryAfterSeconds / 60
+          )} دقيقة.`,
+        });
+        return;
+      }
+
+      const configuredSecret = (process.env.ADMIN_SETUP_SECRET || '').trim();
+      if (!configuredSecret) {
+        res.status(503).json({
+          code: 'ADMIN_SETUP_SECRET_NOT_CONFIGURED',
+          message: 'مفتاح التأسيس السري غير مُعد على الخادم (ADMIN_SETUP_SECRET).',
+        });
+        return;
+      }
+
+      const fullName = clampText(body.fullName, 2, 100);
+      const password = typeof body.password === 'string' ? body.password : '';
+      const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
+      const providedSecret = typeof body.setupSecret === 'string' ? body.setupSecret.trim() : '';
+
+      if (!fullName) {
+        res.status(400).json({ code: 'INVALID_NAME', message: 'يرجى إدخال الاسم الكامل (حرفين على الأقل).' });
+        return;
+      }
+      if (!isValidEmail(email)) {
+        res.status(400).json({ code: 'INVALID_EMAIL', message: 'يرجى إدخال بريد إلكتروني صحيح.' });
+        return;
+      }
+      if (!isValidStrongPassword(password)) {
+        res.status(400).json({
+          code: 'INVALID_PASSWORD',
+          message: 'كلمة المرور يجب أن تكون 8 أحرف على الأقل وتشمل حروفاً وأرقاماً.',
+        });
+        return;
+      }
+      if (password !== confirmPassword) {
+        res.status(400).json({
+          code: 'PASSWORD_MISMATCH',
+          message: 'كلمة المرور وتأكيد كلمة المرور غير متطابقتين.',
+        });
+        return;
+      }
+      if (!providedSecret) {
+        res.status(400).json({
+          code: 'SETUP_SECRET_REQUIRED',
+          message: 'يرجى إدخال مفتاح التأسيس السري.',
+        });
+        return;
+      }
+
+      const expectedDigest = crypto.createHash('sha256').update(configuredSecret, 'utf8').digest();
+      const providedDigest = crypto.createHash('sha256').update(providedSecret, 'utf8').digest();
+      if (!crypto.timingSafeEqual(expectedDigest, providedDigest)) {
+        recordFailedAttempt('secret_setup', ip, email || 'bootstrap');
+        res.status(403).json({
+          code: 'INVALID_SETUP_SECRET',
+          message: 'مفتاح التأسيس السري غير صحيح.',
+        });
+        return;
+      }
+
+      // Atomic Firestore transaction to prevent concurrent creation of two first admins
+      await adminDb.runTransaction(async (tx) => {
+        const [bootSnap, adminsSnap, adminUsersSnap] = await Promise.all([
+          tx.get(bootstrapRef),
+          tx.get(adminDb.collection('admins').limit(1)),
+          tx.get(adminDb.collection('users').where('role', '==', 'admin').limit(1)),
+        ]);
+
+        const bootData = bootSnap.exists ? bootSnap.data() : undefined;
+        if (
+          bootData?.completed === true ||
+          bootData?.initialized === true ||
+          !adminsSnap.empty ||
+          !adminUsersSnap.empty
+        ) {
+          throw Object.assign(new Error('تم إغلاق مرحلة التأسيس، يرجى تسجيل الدخول.'), {
+            statusCode: 409,
+            code: 'ADMIN_ALREADY_EXISTS',
+          });
+        }
+
+        if (bootData?.status === 'in_progress') {
+          const claimedAtMs = typeof bootData.claimedAtMs === 'number' ? bootData.claimedAtMs : 0;
+          if (Date.now() - claimedAtMs < 60_000) {
+            throw Object.assign(
+              new Error('توجد عملية تأسيس قيد التنفيذ حالياً؛ يرجى الانتظار لحظات.'),
+              {
+                statusCode: 409,
+                code: 'SETUP_IN_PROGRESS',
+              }
+            );
+          }
+        }
+
+        tx.set(bootstrapRef, {
+          status: 'in_progress',
+          initialized: false,
+          completed: false,
+          claimedByEmail: email,
+          claimedAtMs: Date.now(),
+          claimedAt: FieldValue.serverTimestamp(),
+        });
+      });
+      lockAcquired = true;
+
+      const createdUser = await adminAuth.createUser({
+        email,
+        password,
+        displayName: fullName,
+        emailVerified: true,
+        disabled: false,
+      });
+      createdAuthUid = createdUser.uid;
+
+      await adminAuth.setCustomUserClaims(createdUser.uid, {
+        role: 'admin',
+        admin: true,
+        superAdmin: true,
+        canManageManagers: true,
+      });
+
+      const batch = adminDb.batch();
+      const userRef = adminDb.collection('users').doc(createdUser.uid);
+      const privateRef = userRef.collection('private').doc('info');
+      const adminRef = adminDb.collection('admins').doc(createdUser.uid);
+
+      batch.set(bootstrapRef, {
+        status: 'completed',
+        initialized: true,
+        completed: true,
+        adminUid: createdUser.uid,
+        adminEmail: email,
+        completedAt: FieldValue.serverTimestamp(),
+      });
+
+      batch.set(adminRef, {
+        uid: createdUser.uid,
+        email,
+        grantedAt: FieldValue.serverTimestamp(),
+      });
+
+      batch.set(userRef, {
+        uid: createdUser.uid,
+        displayName: fullName,
+        role: 'admin',
+        accountStatus: 'approved',
+        canManageManagers: true,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+
+      batch.set(privateRef, {
+        uid: createdUser.uid,
+        email,
+        phone: '0100000000',
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+
+      batch.set(adminDb.collection('auditLogs').doc(`boot_${Date.now()}_${createdUser.uid.slice(0, 8)}`), {
+        actorUid: createdUser.uid,
+        actorEmail: email,
+        actionType: 'secret_admin_bootstrap',
+        targetCollection: 'admins',
+        targetId: createdUser.uid,
+        summary: `تأسيس أول مدير في النظام وإغلاق مرحلة التأسيس: ${fullName} (${email})`,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+
+      await batch.commit();
+      createdAuthUid = null;
+      lockAcquired = false;
+      clearFailedAttempts('secret_setup', ip, email || 'bootstrap');
+
+      res.status(201).json({
+        ok: true,
+        uid: createdUser.uid,
+        email,
+        displayName: fullName,
+        role: 'admin',
+        message: 'تم إنشاء أول حساب مدير بنجاح وإغلاق صفحة التأسيس نهائياً.',
+      });
+    } catch (err) {
+      if (createdAuthUid) {
+        await adminAuth.deleteUser(createdAuthUid).catch(() => {});
+      }
+      if (lockAcquired) {
+        await bootstrapRef.delete().catch(() => {});
+      }
+      const explicitStatus = (err as { statusCode?: number }).statusCode;
+      if (explicitStatus) {
+        res.status(explicitStatus).json({
+          code: (err as { code?: string }).code || 'BOOTSTRAP_FAILED',
+          message: err instanceof Error ? err.message : 'تعذر إتمام التأسيس.',
+        });
+        return;
+      }
+      const mapped = handleAdminSdkError(err);
+      res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
+    }
+  });
 
   // ------------------------------------------------------------------
   // Unified Login Resolver (Single Auth Entrypoint - Supports Email OR Legacy Username)
@@ -1615,7 +1883,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Method A: Direct account provisioning (teacher or authorized manager; NEVER Super Admin)
+  // Method A: Direct account provisioning (admin by Super Admin; manager/teacher by authorized staff)
   app.post('/api/admin/accounts', async (req, res) => {
     let createdAuthUid: string | null = null;
     try {
@@ -1623,17 +1891,17 @@ async function startServer(): Promise<void> {
       const body = (req.body || {}) as Record<string, unknown>;
 
       const role = typeof body.role === 'string' ? body.role.trim() : '';
-      if (role === 'admin') {
+      if (role === 'admin' && !caller.isSuperAdmin) {
         res.status(403).json({
           code: 'SUPER_ADMIN_IMMUTABLE',
-          message: 'صلاحيات المدير العام (Super Admin) محمية ولا يمكن منحها عبر إنشاء الحسابات الإدارية.',
+          message: 'صلاحيات المدير العام (Admin) محمية ولا يمكن إنشاؤها إلا من خلال مدير عام للنظام.',
         });
         return;
       }
-      if (role !== 'teacher' && role !== 'manager') {
+      if (role !== 'teacher' && role !== 'manager' && role !== 'admin') {
         res.status(400).json({
           code: 'INVALID_ROLE',
-          message: 'يسمح فقط بإنشاء حسابات معلم (teacher) أو مدير (manager) من لوحة الإدارة.',
+          message: 'يسمح فقط بإنشاء حسابات معلم (teacher) أو مدير (manager/admin) من لوحة الإدارة.',
         });
         return;
       }
@@ -1646,8 +1914,8 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const grantCanManageManagers = body.canManageManagers === true;
-      if (grantCanManageManagers && !caller.isSuperAdmin) {
+      const grantCanManageManagers = role === 'admin' ? true : body.canManageManagers === true;
+      if (role === 'manager' && grantCanManageManagers && !caller.isSuperAdmin) {
         res.status(403).json({
           code: 'SUPER_ADMIN_ONLY',
           message: 'تفويض صلاحية إدارة المديرين مقتصر على المدير العام للنظام فقط.',
@@ -1777,7 +2045,9 @@ async function startServer(): Promise<void> {
       createdAuthUid = createdUser.uid;
 
       const claims =
-        role === 'manager'
+        role === 'admin'
+          ? { role: 'admin', admin: true, superAdmin: true, canManageManagers: true }
+          : role === 'manager'
           ? { role: 'manager', manager: true, canManageManagers: Boolean(grantCanManageManagers) }
           : { role: 'teacher', teacher: true };
       await adminAuth.setCustomUserClaims(createdUser.uid, claims);
@@ -1794,7 +2064,7 @@ async function startServer(): Promise<void> {
       }
 
       const accountStatus: 'pending' | 'approved' =
-        role === 'manager' ? 'approved' : requiresApproval ? 'pending' : 'approved';
+        role === 'admin' || role === 'manager' ? 'approved' : requiresApproval ? 'pending' : 'approved';
 
       const batch = adminDb.batch();
       const userRef = adminDb.collection('users').doc(createdUser.uid);
@@ -1809,7 +2079,9 @@ async function startServer(): Promise<void> {
         updatedAt: FieldValue.serverTimestamp(),
       };
       if (rawUsername) userDoc.username = rawUsername;
-      if (role === 'manager') userDoc.canManageManagers = Boolean(grantCanManageManagers);
+      if (role === 'manager' || role === 'admin') {
+        userDoc.canManageManagers = Boolean(grantCanManageManagers);
+      }
       batch.set(userRef, userDoc);
 
       batch.set(privateRef, {
@@ -1819,6 +2091,14 @@ async function startServer(): Promise<void> {
         phone,
         updatedAt: FieldValue.serverTimestamp(),
       });
+
+      if (role === 'admin') {
+        batch.set(adminDb.collection('admins').doc(createdUser.uid), {
+          uid: createdUser.uid,
+          email,
+          grantedAt: FieldValue.serverTimestamp(),
+        });
+      }
 
       if (rawUsername) {
         batch.set(adminDb.collection('usernames').doc(rawUsername), {
@@ -1853,10 +2133,17 @@ async function startServer(): Promise<void> {
       batch.set(adminDb.collection('auditLogs').doc(auditId), {
         actorUid: caller.uid,
         actorEmail: caller.email || 'admin@academy',
-        actionType: role === 'manager' ? 'admin_create_manager' : 'admin_create_teacher',
+        actionType:
+          role === 'admin'
+            ? 'admin_create_admin'
+            : role === 'manager'
+            ? 'admin_create_manager'
+            : 'admin_create_teacher',
         targetCollection: 'users',
         targetId: createdUser.uid,
-        summary: `إنشاء حساب ${role === 'manager' ? 'مدير أكاديمية' : 'معلم'}: ${fullName} (${email}) — الحالة: ${accountStatus}`,
+        summary: `إنشاء حساب ${
+          role === 'admin' ? 'مدير نظام' : role === 'manager' ? 'مدير أكاديمية' : 'معلم'
+        }: ${fullName} (${email}) — الحالة: ${accountStatus}`,
         createdAt: FieldValue.serverTimestamp(),
       });
 
@@ -1872,8 +2159,8 @@ async function startServer(): Promise<void> {
           phone,
           role,
           claimRole: role,
-          isSuperAdmin: false,
-          canManageManagers: role === 'manager' ? Boolean(grantCanManageManagers) : false,
+          isSuperAdmin: role === 'admin',
+          canManageManagers: role === 'admin' || (role === 'manager' && Boolean(grantCanManageManagers)),
           accountStatus,
           emailVerified: true,
           disabled: false,
@@ -2096,8 +2383,11 @@ async function startServer(): Promise<void> {
           });
           return;
         }
-        nextCanManageManagers = nextRole === 'manager' ? body.canManageManagers : false;
-      } else if (nextRole !== 'manager' && nextRole !== 'admin') {
+        nextCanManageManagers =
+          nextRole === 'admin' ? true : nextRole === 'manager' ? body.canManageManagers : false;
+      } else if (nextRole === 'admin') {
+        nextCanManageManagers = true;
+      } else if (nextRole !== 'manager') {
         nextCanManageManagers = false;
       }
 
@@ -2109,6 +2399,16 @@ async function startServer(): Promise<void> {
       if (targetUid === caller.uid && nextAccountStatus === 'suspended') {
         res.status(400).json({ code: 'SELF_SUSPEND_BLOCKED', message: 'لا يمكنك إيقاف الحساب الذي تستخدمه حالياً.' });
         return;
+      }
+      if (targetIsSuperAdmin && nextAccountStatus === 'suspended') {
+        const adminsSnap = await adminDb.collection('admins').limit(5).get();
+        if (adminsSnap.size <= 1) {
+          res.status(400).json({
+            code: 'LAST_ADMIN_PROTECTED',
+            message: 'لا يمكن إيقاف آخر حساب مدير عام معتمد في المنصة.',
+          });
+          return;
+        }
       }
       if (targetUid === caller.uid && nextRole !== existingRole) {
         res.status(400).json({ code: 'SELF_DEMOTE_BLOCKED', message: 'لا يمكنك تغيير دور الحساب الذي تستخدمه حالياً.' });
@@ -2504,6 +2804,12 @@ async function startServer(): Promise<void> {
 
       const usernameToRemove = normalizeUsername(profileData.username || privData.username || '');
 
+      const [studentCourseAccessSnap, studentEnrollmentsSnap, teacherEnrollmentsSnap] = await Promise.all([
+        adminDb.collection('courseAccess').where('studentId', '==', targetUid).limit(100).get(),
+        adminDb.collection('enrollments').where('studentId', '==', targetUid).limit(100).get(),
+        adminDb.collection('enrollments').where('assignedTeacherId', '==', targetUid).limit(100).get(),
+      ]);
+
       if (authRecord) {
         await adminAuth.deleteUser(targetUid);
       }
@@ -2517,13 +2823,32 @@ async function startServer(): Promise<void> {
         batch.delete(adminDb.collection('usernames').doc(usernameToRemove));
       }
 
+      studentCourseAccessSnap.docs.forEach((docSnap) => {
+        batch.delete(docSnap.ref);
+      });
+      studentEnrollmentsSnap.docs.forEach((docSnap) => {
+        batch.update(docSnap.ref, {
+          status: 'suspended',
+          accessActive: false,
+          notes: 'تم أرشفة الطلب تلقائياً بعد حذف حساب الطالب',
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      });
+      teacherEnrollmentsSnap.docs.forEach((docSnap) => {
+        batch.update(docSnap.ref, {
+          assignedTeacherId: '',
+          assignedTeacherName: '',
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      });
+
       batch.set(adminDb.collection('auditLogs').doc(`acc_del_${Date.now()}_${targetUid.slice(0, 8)}`), {
         actorUid: caller.uid,
         actorEmail: caller.email || 'admin@academy',
         actionType: 'admin_delete_account',
         targetCollection: 'users',
         targetId: targetUid,
-        summary: `حذف الحساب نهائياً: ${String(profileData.displayName || authRecord?.displayName || authRecord?.email || targetUid)}`,
+        summary: `حذف الحساب نهائياً وتنظيف صلاحياته المرتبطة: ${String(profileData.displayName || authRecord?.displayName || authRecord?.email || targetUid)}`,
         createdAt: FieldValue.serverTimestamp(),
       });
 
@@ -3088,6 +3413,12 @@ async function startServer(): Promise<void> {
     }
   });
 
+  return app;
+}
+
+export async function startServer(): Promise<void> {
+  const app = createApiApp();
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -3109,4 +3440,13 @@ async function startServer(): Promise<void> {
   });
 }
 
-void startServer();
+const isDirectEntrypoint =
+  typeof process !== 'undefined' &&
+  !process.env.VERCEL &&
+  Array.isArray(process.argv) &&
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isDirectEntrypoint) {
+  void startServer();
+}

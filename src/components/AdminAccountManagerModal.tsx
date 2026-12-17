@@ -105,7 +105,7 @@ export const AdminAccountManagerModal: React.FC = () => {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPasswords, setShowPasswords] = useState(false);
-  const [accountRole, setAccountRole] = useState<'teacher' | 'manager'>('teacher');
+  const [accountRole, setAccountRole] = useState<'teacher' | 'manager' | 'admin'>('teacher');
   const [createCanManageManagers, setCreateCanManageManagers] = useState(false);
   const [requiresApproval, setRequiresApproval] = useState(false);
 
@@ -357,7 +357,9 @@ export const AdminAccountManagerModal: React.FC = () => {
       }
 
       setNotice(
-        accountRole === 'manager'
+        accountRole === 'admin'
+          ? `تم إنشاء حساب مدير النظام (${created.displayName}${created.username ? ` — @${created.username}` : ''}).`
+          : accountRole === 'manager'
           ? `تم إنشاء حساب المدير (${created.displayName}${created.username ? ` — @${created.username}` : ''}).`
           : `تم إنشاء حساب المعلم (${created.displayName}${created.username ? ` — @${created.username}` : ''}) بحالة ${
               created.accountStatus === 'pending' ? 'بانتظار الاعتماد' : 'معتمد ومفعّل'
@@ -775,7 +777,15 @@ export const AdminAccountManagerModal: React.FC = () => {
                 <label className="block text-xs font-bold text-[#0D4A38]">
                   نوع الحساب المراد إنشاؤه *
                 </label>
-                <div className={`grid grid-cols-1 ${canManageManagers ? 'sm:grid-cols-2' : ''} gap-3`}>
+                <div
+                  className={`grid grid-cols-1 ${
+                    isSuperAdminCaller
+                      ? 'sm:grid-cols-3'
+                      : canManageManagers
+                      ? 'sm:grid-cols-2'
+                      : ''
+                  } gap-3`}
+                >
                   <button
                     type="button"
                     onClick={() => setAccountRole('teacher')}
@@ -812,6 +822,27 @@ export const AdminAccountManagerModal: React.FC = () => {
                         }`}
                       >
                         إدارة الطلاب والمعلمين والدورات والجداول والمدفوعات المصرح بها
+                      </p>
+                    </button>
+                  )}
+
+                  {isSuperAdminCaller && (
+                    <button
+                      type="button"
+                      onClick={() => setAccountRole('admin')}
+                      className={`p-3.5 rounded-xl border text-right transition-colors cursor-pointer ${
+                        accountRole === 'admin'
+                          ? 'bg-[#0D4A38] text-[#FAF7F0] border-[#0D4A38]'
+                          : 'bg-[#FFFDF9] text-[#18201C] border-[#E2D9C5] hover:border-[#0D4A38]'
+                      }`}
+                    >
+                      <p className="text-sm font-bold">إنشاء مدير عام (Admin)</p>
+                      <p
+                        className={`text-xs mt-1 ${
+                          accountRole === 'admin' ? 'text-[#FAF7F0]/80' : 'text-[#4B5851]'
+                        }`}
+                      >
+                        صلاحيات كاملة لإدارة جميع المستخدمين والمديرين والمعلمين والطلاب
                       </p>
                     </button>
                   )}

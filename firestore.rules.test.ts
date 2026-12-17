@@ -177,6 +177,9 @@ export function runStaticAndUnitSecurityChecks(): void {
   const authPageText = readFileSync(resolve(root, 'src/pages/AuthPage.tsx'), 'utf8');
   const modalText = readFileSync(resolve(root, 'src/components/AdminAccountManagerModal.tsx'), 'utf8');
   const adminDashText = readFileSync(resolve(root, 'src/pages/AdminDashboard.tsx'), 'utf8');
+  const secretSetupPageText = readFileSync(resolve(root, 'src/pages/SecretAdminSetupPage.tsx'), 'utf8');
+  const vercelJsonText = readFileSync(resolve(root, 'vercel.json'), 'utf8');
+  const apiIndexText = readFileSync(resolve(root, 'api/index.ts'), 'utf8');
 
   assert.equal(PRODUCTION_SECURITY_CASES.length, 20, 'All 20 security verification scenarios must be cataloged.');
 
@@ -353,8 +356,12 @@ export function runStaticAndUnitSecurityChecks(): void {
     'AdminAccountManagerModal must remove Phase 1 secret login, support Method A & B provisioning, and never expose Super Admin promotion'
   );
   assert.ok(
-    adminDashText.includes("allowedRoles={['admin', 'manager']}"),
-    'AdminDashboard must allow both Super Admin and Manager roles'
+    adminDashText.includes("allowedRoles={['admin', 'manager']}") &&
+      adminDashText.includes('إدارة المستخدمين') &&
+      adminDashText.includes('إضافة مدير') &&
+      adminDashText.includes('إضافة معلم') &&
+      adminDashText.includes('إدارة الطلاب'),
+    'AdminDashboard must allow both Super Admin and Manager roles and include Users, Add Manager, Add Teacher, and Students management sections'
   );
   assert.ok(
     contextText.includes('getIdTokenResult') &&
@@ -365,7 +372,39 @@ export function runStaticAndUnitSecurityChecks(): void {
     'AcademyContext must resolve role from Custom Claims, expose focusHomepageLogin, and remove legacy secret portal/public teacher registration'
   );
 
-  // 8. Firestore Rules /usernames & /accountInvitations protection
+  // 8. Secret First-Admin Setup & Vercel Serverless Compatibility
+  assert.ok(
+    rulesText.includes('match /systemState/{stateId}') &&
+      rulesText.includes('allow read, write: if false;'),
+    'firestore.rules must deny all client reads and writes to /systemState/{stateId}'
+  );
+  assert.ok(
+    serverText.includes("app.get('/api/secret-admin-setup/status'") &&
+      serverText.includes("app.post('/api/secret-admin-setup'") &&
+      serverText.includes('timingSafeEqual') &&
+      serverText.includes('ADMIN_SETUP_SECRET') &&
+      serverText.includes('adminBootstrap') &&
+      serverText.includes('تم إغلاق مرحلة التأسيس، يرجى تسجيل الدخول.') &&
+      serverText.includes('export function createApiApp()'),
+    'server.ts must enforce atomic /secret-admin-setup with timingSafeEqual ADMIN_SETUP_SECRET check and export createApiApp'
+  );
+  assert.ok(
+    secretSetupPageText.includes('تم إغلاق مرحلة التأسيس، يرجى تسجيل الدخول.') &&
+      secretSetupPageText.includes('/api/secret-admin-setup') &&
+      !secretSetupPageText.includes('ADMIN_SETUP_SECRET') &&
+      !secretSetupPageText.includes('import.meta.env') &&
+      appText.includes("case 'secret-admin-setup'") &&
+      contextText.includes("'/secret-admin-setup'"),
+    'SecretAdminSetupPage must never expose server secrets in client code and must be wired on /secret-admin-setup'
+  );
+  assert.ok(
+    vercelJsonText.includes('/api/(.*)') &&
+      vercelJsonText.includes('/api/index') &&
+      apiIndexText.includes('createApiApp'),
+    'vercel.json and api/index.ts must configure Express API serverless routing'
+  );
+
+  // 9. Firestore Rules /usernames & /accountInvitations protection
   assert.ok(
     rulesText.includes('match /usernames/{usernameId}') &&
       rulesText.includes('allow get, list, create, update, delete: if isSuperAdmin();'),
@@ -378,7 +417,7 @@ export function runStaticAndUnitSecurityChecks(): void {
     'firestore.rules must deny all client writes to /accountInvitations'
   );
 
-  // 9. Blueprint schema synchronization
+  // 10. Blueprint schema synchronization
   const blueprint = JSON.parse(blueprintText);
   assert.ok(
     blueprint.entities?.AcademyNotification && blueprint.firestore?.['/notifications/{notificationId}'],
@@ -392,13 +431,17 @@ export function runStaticAndUnitSecurityChecks(): void {
     blueprint.entities?.AccountInvitation && blueprint.firestore?.['/accountInvitations/{inviteId}'],
     'Blueprint must define AccountInvitation entity and /accountInvitations path'
   );
+  assert.ok(
+    blueprint.entities?.SystemState && blueprint.firestore?.['/systemState/{stateId}'],
+    'Blueprint must define SystemState entity and /systemState path'
+  );
   assert.deepEqual(
     blueprint.entities.UserProfile.properties.role.enum,
     ['student', 'teacher', 'manager', 'admin'],
     'UserProfile.role enum must include student, teacher, manager, and admin'
   );
 
-  // 10. Admin bootstrap validation checks
+  // 11. Admin bootstrap validation checks
   assert.equal(validateAdminBootstrapInput('', 'Abcd1234').valid, false, 'Empty email must fail');
   assert.equal(validateAdminBootstrapInput('admin@example.com', 'short1').valid, false, 'Short password must fail');
   assert.equal(validateAdminBootstrapInput('admin@example.com', 'onlyletters').valid, false, 'Password without digit must fail');

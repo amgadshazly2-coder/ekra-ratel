@@ -396,6 +396,7 @@ const VALID_ROUTES: PageRoute[] = [
   'admin-dashboard',
   'quran',
   'contact',
+  'secret-admin-setup',
 ];
 
 function parseLocationState(): {
@@ -414,6 +415,9 @@ function parseLocationState(): {
   }
 
   const pathname = window.location.pathname.replace(/\/+$/, '');
+  if (pathname === '/secret-admin-setup') {
+    return { route: 'secret-admin-setup', courseId: 'noor-albayan', inviteToken: null, focusLogin: false };
+  }
   if (pathname === '/secure-admin') {
     return { route: 'home', courseId: 'noor-albayan', inviteToken: null, focusLogin: true };
   }
@@ -1649,12 +1653,18 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     if (courseId) setSelectedCourseId(courseId);
     setRoute(nextRoute);
-    const targetHash =
-      nextRoute === 'course-detail' ? `#course/${courseId ?? selectedCourseId}` : `#${nextRoute}`;
-    if (window.location.hash !== targetHash) {
-      window.location.hash = targetHash;
+    if (typeof window !== 'undefined') {
+      const currentPath = window.location.pathname.replace(/\/+$/, '');
+      if (nextRoute !== 'secret-admin-setup' && (currentPath === '/secret-admin-setup' || currentPath === '/secure-admin' || currentPath === '/admin')) {
+        window.history.replaceState(null, '', '/');
+      }
+      const targetHash =
+        nextRoute === 'course-detail' ? `#course/${courseId ?? selectedCourseId}` : `#${nextRoute}`;
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const ensureUserProfileDocs = async (
