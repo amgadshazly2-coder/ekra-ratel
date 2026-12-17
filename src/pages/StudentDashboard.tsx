@@ -65,7 +65,7 @@ export const StudentDashboard: React.FC = () => {
   >('overview');
 
   // Personal info form state
-  const [displayName, setDisplayName] = useState('');
+  const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [ageGroup, setAgeGroup] = useState('ناشئ (11 - 17 سنة)');
   const [learningLevel, setLearningLevel] = useState('');
@@ -74,7 +74,7 @@ export const StudentDashboard: React.FC = () => {
   const [savingProfile, setSavingProfile] = useState(false);
 
   useEffect(() => {
-    if (auth?.name) setDisplayName(auth.name);
+    if (auth?.name) setFullName(auth.name);
     if (userPrivateInfo) {
       setPhone(userPrivateInfo.phone || '');
       if (userPrivateInfo.ageGroup) setAgeGroup(userPrivateInfo.ageGroup);
@@ -146,7 +146,7 @@ export const StudentDashboard: React.FC = () => {
     setProfileError('');
     try {
       await saveStudentProfile({
-        displayName: displayName.trim() || auth?.name || 'طالب',
+        name: fullName.trim() || auth?.name || 'طالب',
         phone: phone.trim() || '0100000000',
         ageGroup,
         learningLevel: learningLevel.trim(),
@@ -755,8 +755,8 @@ export const StudentDashboard: React.FC = () => {
                         <input
                           type="text"
                           required
-                          value={displayName}
-                          onChange={(e) => setDisplayName(e.target.value)}
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
                           className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
                         />
                       </div>

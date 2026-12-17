@@ -367,13 +367,22 @@ export const HomePage: React.FC = () => {
                           ? ' · موقوف مؤقتاً'
                           : ''}
                     </p>
+                    {auth.mustChangePassword && (
+                      <div className="p-2.5 rounded-xl bg-[#FDF5E4] border border-[#B88E44]/50 text-[11px] leading-5 text-[#7A5618] font-medium">
+                        تنبيه أمني: يجب تغيير كلمة المرور المؤقتة فور فتح لوحة التحكم قبل استئناف العمل.
+                      </div>
+                    )}
                     <div className="space-y-2.5 pt-2">
                       <button
                         type="button"
                         onClick={() => navigate(getActiveDashboard())}
                         className="w-full py-2.5 px-5 rounded-full bg-[#0B4A35] hover:bg-[#083628] text-[#FAF7F0] text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                       >
-                        <span>الانتقال إلى لوحة التحكم</span>
+                        <span>
+                          {auth.mustChangePassword
+                            ? 'تغيير كلمة المرور والدخول إلى لوحة التحكم'
+                            : 'الانتقال إلى لوحة التحكم'}
+                        </span>
                         <ArrowLeft className="w-4 h-4" />
                       </button>
                       <button

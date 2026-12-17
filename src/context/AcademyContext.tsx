@@ -1,14 +1,17 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
+  EmailAuthProvider,
   User,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  reauthenticateWithCredential,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
   updateProfile,
 } from 'firebase/auth';
 import {
@@ -39,8 +42,10 @@ import {
 } from '../lib/firebase';
 import { clampString, getCourseQuota, sanitizeId } from '../lib/validation';
 import {
+  ADMIN_PERMISSION_LIST,
   AcademyNotification,
   AccountStatus,
+  AdminPermission,
   AgoraMonthlyUsage,
   AgoraTokenResponse,
   AttendanceStatus,
@@ -80,9 +85,25 @@ import {
   VerifiedInvitationInfo,
 } from '../types/academy';
 
+const ALL_ADMIN_PERMISSIONS: AdminPermission[] = ADMIN_PERMISSION_LIST.map((item) => item.key);
+const ADMIN_PERMISSION_SET = new Set<AdminPermission>(ALL_ADMIN_PERMISSIONS);
+
+export function sanitizeClientPermissions(raw: unknown): AdminPermission[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AdminPermission[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && ADMIN_PERMISSION_SET.has(item as AdminPermission)) {
+      if (!out.includes(item as AdminPermission)) {
+        out.push(item as AdminPermission);
+      }
+    }
+  }
+  return out;
+}
+
 export function normalizeCanonicalRole(raw: unknown): UserRole {
   if (raw === 'super_admin') return 'super_admin';
-  if (raw === 'admin' || raw === 'manager') return 'admin';
+  if (raw === 'admin') return 'admin';
   if (raw === 'teacher') return 'teacher';
   return 'student';
 }
@@ -116,17 +137,17 @@ interface AcademyContextValue {
   resendVerificationEmail: () => Promise<void>;
   refreshAuthUser: () => Promise<void>;
   saveStudentProfile: (payload: {
-    displayName: string;
+    name: string;
     phone: string;
     ageGroup: string;
     learningLevel: string;
   }) => Promise<void>;
+  completeMandatoryPasswordChange: (currentPassword: string, newPassword: string) => Promise<void>;
+  hasPermission: (permission: AdminPermission) => boolean;
   logout: () => Promise<void>;
   adminAccountModalOpen: boolean;
-  secretAdminVerified: boolean;
   openAdminAccountModal: () => void;
   closeAdminAccountModal: () => void;
-  verifySecretAdminSession: () => Promise<boolean>;
   fetchManagedAccounts: () => Promise<ManagedAccountRecord[]>;
   createManagedAccount: (payload: CreateManagedAccountPayload) => Promise<CreateManagedAccountResult>;
   updateManagedAccount: (
@@ -148,7 +169,7 @@ interface AcademyContextValue {
     token: string;
     fullName?: string;
     phone?: string;
-  }) => Promise<{ role: 'teacher' | 'admin'; canManageAdmins: boolean; name: string }>;
+  }) => Promise<{ role: 'teacher' | 'admin'; permissions: AdminPermission[]; name: string }>;
   coursesCatalog: Course[];
   enrollments: StudentEnrollment[];
   courseAccessGrants: CourseAccessGrant[];
@@ -505,7 +526,6 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const openEnrollmentDrawer = (courseId: CourseId) => setEnrollmentDrawerCourseId(courseId);
   const closeEnrollmentDrawer = () => setEnrollmentDrawerCourseId(null);
   const [adminAccountModalOpen, setAdminAccountModalOpen] = useState(false);
-  const [secretAdminVerified, setSecretAdminVerified] = useState(false);
 
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -702,52 +722,27 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  // Resolve Auth + RBAC role cleanly (Firebase Custom Claims + /admins verification first, then /users)
+  // Resolve Auth + RBAC role strictly from Firebase Custom Claims + canonical /users/{uid} document
   const resolveUserSession = async (
     user: User,
     forceTokenRefresh = false
   ): Promise<AuthSession> => {
     let claimRole: UserRole | null = null;
-    let claimCanManageAdmins = false;
+    let claimMustChangePassword = false;
+    let claimPermissions: AdminPermission[] = [];
+
     try {
       const tokenResult = await user.getIdTokenResult(forceTokenRefresh);
       if (user.emailVerified) {
-        if (
-          tokenResult.claims?.role === 'super_admin' ||
-          tokenResult.claims?.super_admin === true ||
-          tokenResult.claims?.superAdmin === true
-        ) {
-          claimRole = 'super_admin';
-          claimCanManageAdmins = true;
-        } else if (
-          tokenResult.claims?.role === 'admin' ||
-          tokenResult.claims?.admin === true ||
-          tokenResult.claims?.role === 'manager' ||
-          tokenResult.claims?.manager === true
-        ) {
-          claimRole = 'admin';
-          claimCanManageAdmins = Boolean(
-            tokenResult.claims?.canManageAdmins === true ||
-              tokenResult.claims?.canManageManagers === true
-          );
-        } else if (tokenResult.claims?.role === 'teacher' || tokenResult.claims?.teacher === true) {
-          claimRole = 'teacher';
-        } else if (tokenResult.claims?.role === 'student') {
-          claimRole = 'student';
+        const rawRole = tokenResult.claims?.role;
+        if (rawRole === 'super_admin' || rawRole === 'admin' || rawRole === 'teacher' || rawRole === 'student') {
+          claimRole = rawRole;
         }
+        claimMustChangePassword = tokenResult.claims?.mustChangePassword === true;
+        claimPermissions = sanitizeClientPermissions(tokenResult.claims?.permissions);
       }
     } catch {
       // ignore token claim lookup error
-    }
-
-    let hasAdminMarkerDoc = false;
-    if (user.emailVerified) {
-      try {
-        const adminSnap = await getDoc(doc(db, 'admins', user.uid));
-        hasAdminMarkerDoc = adminSnap.exists();
-      } catch {
-        hasAdminMarkerDoc = false;
-      }
     }
 
     const pendingReg = readPendingRegistration(user.uid);
@@ -756,7 +751,6 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       claimRole !== 'super_admin' &&
       claimRole !== 'admin' &&
       claimRole !== 'teacher' &&
-      !hasAdminMarkerDoc &&
       pendingReg
     ) {
       try {
@@ -777,13 +771,20 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const profSnap = await getDoc(doc(db, 'users', user.uid));
       if (profSnap.exists()) {
         const d = profSnap.data();
+        const statusRaw = d.accountStatus;
+        const accountStatus: AccountStatus =
+          statusRaw === 'approved' || statusRaw === 'suspended' ? statusRaw : 'pending';
+        const active = typeof d.active === 'boolean' ? d.active : accountStatus !== 'suspended';
         profile = {
-          uid: d.uid,
+          uid: d.uid || user.uid,
+          name: typeof d.name === 'string' ? d.name : typeof d.displayName === 'string' ? d.displayName : 'مستخدم',
           username: typeof d.username === 'string' ? d.username : undefined,
-          displayName: d.displayName,
+          email: typeof d.email === 'string' ? d.email : user.email || '',
           role: normalizeCanonicalRole(d.role),
-          accountStatus: d.accountStatus,
-          canManageAdmins: Boolean(d.canManageAdmins === true || d.canManageManagers === true),
+          active,
+          mustChangePassword: Boolean(d.mustChangePassword === true),
+          permissions: sanitizeClientPermissions(d.permissions),
+          accountStatus: !active ? 'suspended' : accountStatus,
           createdAt: formatTs(d.createdAt),
           updatedAt: formatTs(d.updatedAt),
         };
@@ -803,6 +804,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
             uid: pd.uid,
             email: pd.email,
             phone: pd.phone,
+            username: typeof pd.username === 'string' ? pd.username : undefined,
             ageGroup: pd.ageGroup,
             learningLevel: pd.learningLevel,
           });
@@ -818,34 +820,50 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const safeProfileRole: UserRole | undefined =
       profile?.role === 'super_admin' || profile?.role === 'admin' ? undefined : profile?.role;
-    const verifiedClaimRole: UserRole | null =
-      claimRole === 'super_admin' && !hasAdminMarkerDoc ? null : claimRole;
-    const resolvedRole: UserRole = verifiedClaimRole ?? safeProfileRole ?? 'student';
-    const isSuperAdmin = Boolean(resolvedRole === 'super_admin' && hasAdminMarkerDoc);
-    const canManageAdmins =
-      isSuperAdmin ||
-      (resolvedRole === 'admin' && (claimCanManageAdmins || Boolean(profile?.canManageAdmins)));
+
+    const resolvedRole: UserRole =
+      claimRole === 'super_admin' && profile?.role === 'super_admin'
+        ? 'super_admin'
+        : claimRole === 'admin' && profile?.role === 'admin'
+        ? 'admin'
+        : claimRole === 'teacher' || claimRole === 'student'
+        ? claimRole
+        : safeProfileRole ?? 'student';
+
+    const isSuperAdmin = resolvedRole === 'super_admin';
+    const active = profile ? profile.active && profile.accountStatus !== 'suspended' : true;
+    const mustChangePassword = Boolean(claimMustChangePassword || profile?.mustChangePassword);
+    const permissions: AdminPermission[] = isSuperAdmin
+      ? ALL_ADMIN_PERMISSIONS
+      : resolvedRole === 'admin'
+      ? profile && profile.permissions.length > 0
+        ? profile.permissions
+        : claimPermissions
+      : [];
+
+    const accountStatus: AccountStatus = !active
+      ? 'suspended'
+      : isSuperAdmin
+      ? 'approved'
+      : profile?.accountStatus ?? 'pending';
 
     const session: AuthSession = {
       uid: user.uid,
       role: resolvedRole,
       username: profile?.username,
       name:
-        profile?.displayName ||
+        profile?.name ||
         pendingReg?.name ||
         user.displayName ||
         user.email?.split('@')[0] ||
         'مستخدم',
-      email: user.email || '',
+      email: profile?.email || user.email || '',
       emailVerified: user.emailVerified,
+      active,
+      mustChangePassword,
+      permissions,
+      accountStatus,
       isSuperAdmin,
-      canManageAdmins,
-      accountStatus:
-        resolvedRole === 'super_admin'
-          ? profile?.accountStatus === 'suspended'
-            ? 'suspended'
-            : 'approved'
-          : profile?.accountStatus ?? 'pending',
     };
     setAuthSession(session);
     return session;
@@ -929,250 +947,383 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   };
 
-  // Scoped Firestore listeners gated on authReady + verified user + role
+  // Scoped Firestore listeners gated on authReady + verified + active + password-updated user
   useEffect(() => {
-    if (!authReady || !firebaseUser || !authSession || !firebaseUser.emailVerified) {
+    if (
+      !authReady ||
+      !firebaseUser ||
+      !authSession ||
+      !firebaseUser.emailVerified ||
+      !authSession.active ||
+      authSession.accountStatus === 'suspended' ||
+      authSession.mustChangePassword
+    ) {
       return;
     }
 
     const uid = firebaseUser.uid;
     const role = authSession.role;
+    const permSet = new Set<AdminPermission>(authSession.permissions || []);
+    const canPerm = (perm: AdminPermission) => role === 'super_admin' || permSet.has(perm);
     const unsubs: (() => void)[] = [];
 
-    // Keep caller's own user profile in sync so approval/suspension/delegation takes effect immediately
-    if (role !== 'super_admin') {
-      unsubs.push(
-        onSnapshot(
-          doc(db, 'users', uid),
-          (snap) => {
-            if (snap.exists()) {
-              const d = snap.data();
-              const nextProfile: UserProfileRecord = {
-                uid: d.uid,
-                username: typeof d.username === 'string' ? d.username : undefined,
-                displayName: d.displayName,
-                role: normalizeCanonicalRole(d.role),
-                accountStatus: d.accountStatus,
-                canManageAdmins: Boolean(d.canManageAdmins === true || d.canManageManagers === true),
-                createdAt: formatTs(d.createdAt),
-                updatedAt: formatTs(d.updatedAt),
-              };
-              setUserProfile(nextProfile);
-              setAuthSession((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      role:
-                        nextProfile.role === 'super_admin' || nextProfile.role === 'admin'
-                          ? prev.role
-                          : nextProfile.role,
-                      name: nextProfile.displayName || prev.name,
-                      accountStatus: nextProfile.accountStatus,
-                      canManageAdmins:
-                        prev.role === 'super_admin' || prev.role === 'admin'
-                          ? Boolean(prev.isSuperAdmin || nextProfile.canManageAdmins)
-                          : false,
-                    }
-                  : prev
-              );
-            }
-          },
-          () => {
-            // user profile doc may not exist until completed
+    // Keep caller's own user profile in sync so approval/suspension/permissions updates take effect immediately
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'users', uid),
+        (snap) => {
+          if (snap.exists()) {
+            const d = snap.data();
+            const statusRaw = d.accountStatus;
+            const nextStatus: AccountStatus =
+              statusRaw === 'approved' || statusRaw === 'suspended' ? statusRaw : 'pending';
+            const nextActive =
+              typeof d.active === 'boolean' ? d.active : nextStatus !== 'suspended';
+            const nextPerms =
+              role === 'super_admin'
+                ? ALL_ADMIN_PERMISSIONS
+                : sanitizeClientPermissions(d.permissions);
+            const nextProfile: UserProfileRecord = {
+              uid: d.uid || uid,
+              name:
+                typeof d.name === 'string'
+                  ? d.name
+                  : typeof d.displayName === 'string'
+                  ? d.displayName
+                  : 'مستخدم',
+              username: typeof d.username === 'string' ? d.username : undefined,
+              email: typeof d.email === 'string' ? d.email : firebaseUser.email || '',
+              role: normalizeCanonicalRole(d.role),
+              active: nextActive,
+              mustChangePassword: Boolean(d.mustChangePassword === true),
+              permissions: nextPerms,
+              accountStatus: !nextActive ? 'suspended' : nextStatus,
+              createdAt: formatTs(d.createdAt),
+              updatedAt: formatTs(d.updatedAt),
+            };
+            setUserProfile(nextProfile);
+            setAuthSession((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    role:
+                      nextProfile.role === 'super_admin' || nextProfile.role === 'admin'
+                        ? prev.role
+                        : nextProfile.role,
+                    name: nextProfile.name || prev.name,
+                    email: nextProfile.email || prev.email,
+                    active: nextProfile.active,
+                    mustChangePassword: nextProfile.mustChangePassword,
+                    permissions:
+                      prev.role === 'super_admin' ? ALL_ADMIN_PERMISSIONS : nextProfile.permissions,
+                    accountStatus: nextProfile.accountStatus,
+                  }
+                : prev
+            );
           }
-        )
-      );
-    }
+        },
+        () => {
+          // user profile doc may not exist until completed
+        }
+      )
+    );
 
     if (isStaffRole(role)) {
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'enrollments'), limit(100)),
-          (snap) => {
-            setEnrollments(snap.docs.map(mapEnrollmentDoc));
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
-        )
-      );
+      if (
+        canPerm('manage_enrollments') ||
+        canPerm('manage_payments') ||
+        canPerm('manage_students') ||
+        canPerm('manage_schedule')
+      ) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'enrollments'), limit(100)),
+            (snap) => {
+              setEnrollments(snap.docs.map(mapEnrollmentDoc));
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
+          )
+        );
+      } else {
+        setEnrollments([]);
+      }
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'courseAccess'), limit(100)),
-          (snap) => {
-            setCourseAccessGrants(snap.docs.map(mapCourseAccessDoc));
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'courseAccess')
-        )
-      );
+      if (
+        canPerm('manage_enrollments') ||
+        canPerm('manage_payments') ||
+        canPerm('manage_students') ||
+        canPerm('manage_schedule')
+      ) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'courseAccess'), limit(100)),
+            (snap) => {
+              setCourseAccessGrants(snap.docs.map(mapCourseAccessDoc));
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'courseAccess')
+          )
+        );
+      } else {
+        setCourseAccessGrants([]);
+      }
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'teacherApplications'), limit(50)),
-          (snap) => {
-            setTeachers(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  id: d.id,
-                  uid: x.uid,
-                  fullName: x.fullName,
-                  email: x.email,
-                  phone: x.phone,
-                  qualifications: x.qualifications,
-                  experienceSummary: x.experienceSummary,
-                  specialties: x.specialties ?? [],
-                  weeklyHours: x.weeklyHours,
-                  recitationNote: x.recitationNote ?? '',
-                  availabilityWindows: x.availabilityWindows ?? [],
-                  status: x.status,
-                  interviewDate: x.interviewDate || undefined,
-                  createdAt: formatTs(x.createdAt),
-                  updatedAt: formatTs(x.updatedAt),
-                };
-              })
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'teacherApplications')
-        )
-      );
+      if (
+        canPerm('manage_teachers') ||
+        canPerm('manage_enrollments') ||
+        canPerm('manage_schedule') ||
+        canPerm('manage_accounts')
+      ) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'teacherApplications'), limit(50)),
+            (snap) => {
+              setTeachers(
+                snap.docs.map((d) => {
+                  const x = d.data();
+                  return {
+                    id: d.id,
+                    uid: x.uid,
+                    fullName: x.fullName,
+                    email: x.email,
+                    phone: x.phone,
+                    qualifications: x.qualifications,
+                    experienceSummary: x.experienceSummary,
+                    specialties: x.specialties ?? [],
+                    weeklyHours: x.weeklyHours,
+                    recitationNote: x.recitationNote ?? '',
+                    availabilityWindows: x.availabilityWindows ?? [],
+                    status: x.status,
+                    interviewDate: x.interviewDate || undefined,
+                    createdAt: formatTs(x.createdAt),
+                    updatedAt: formatTs(x.updatedAt),
+                  };
+                })
+              );
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'teacherApplications')
+          )
+        );
+      } else {
+        setTeachers([]);
+      }
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'lessons'), limit(50)),
-          (snap) => {
-            setSessions(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  id: d.id,
-                  enrollmentId: x.enrollmentId,
-                  studentId: x.studentId,
-                  studentIds: Array.isArray(x.studentIds) ? x.studentIds : [x.studentId],
-                  studentName: x.studentName,
-                  teacherId: x.teacherId,
-                  teacherName: x.teacherName,
-                  courseId: x.courseId,
-                  lessonType: x.lessonType === 'group' ? 'group' : 'one_to_one',
-                  agoraChannel: x.agoraChannel || sanitizeId(`iqra_${d.id}`).slice(0, 64),
-                  lessonTitle: x.lessonTitle,
-                  lessonNumber: x.lessonNumber ?? 1,
-                  dateLabel: x.dateLabel,
-                  timeLabel: x.timeLabel,
-                  meetingUrl: x.meetingUrl || undefined,
-                  status: x.status,
-                  attendanceStatus: x.attendanceStatus ?? 'pending',
-                  startedAt: x.startedAt ? formatTs(x.startedAt) : undefined,
-                  endedAt: x.endedAt ? formatTs(x.endedAt) : undefined,
-                  durationMinutes: typeof x.durationMinutes === 'number' ? x.durationMinutes : undefined,
-                  tajweedNote: x.tajweedNote || undefined,
-                  nextAssignment: x.nextAssignment || undefined,
-                  evaluationScore: x.evaluationScore || undefined,
-                  createdAt: formatTs(x.createdAt),
-                };
-              })
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'lessons')
-        )
-      );
+      if (canPerm('manage_schedule') || canPerm('manage_enrollments')) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'lessons'), limit(50)),
+            (snap) => {
+              setSessions(
+                snap.docs.map((d) => {
+                  const x = d.data();
+                  return {
+                    id: d.id,
+                    enrollmentId: x.enrollmentId,
+                    studentId: x.studentId,
+                    studentIds: Array.isArray(x.studentIds) ? x.studentIds : [x.studentId],
+                    studentName: x.studentName,
+                    teacherId: x.teacherId,
+                    teacherName: x.teacherName,
+                    courseId: x.courseId,
+                    lessonType: x.lessonType === 'group' ? 'group' : 'one_to_one',
+                    agoraChannel: x.agoraChannel || sanitizeId(`iqra_${d.id}`).slice(0, 64),
+                    lessonTitle: x.lessonTitle,
+                    lessonNumber: x.lessonNumber ?? 1,
+                    dateLabel: x.dateLabel,
+                    timeLabel: x.timeLabel,
+                    meetingUrl: x.meetingUrl || undefined,
+                    status: x.status,
+                    attendanceStatus: x.attendanceStatus ?? 'pending',
+                    startedAt: x.startedAt ? formatTs(x.startedAt) : undefined,
+                    endedAt: x.endedAt ? formatTs(x.endedAt) : undefined,
+                    durationMinutes:
+                      typeof x.durationMinutes === 'number' ? x.durationMinutes : undefined,
+                    tajweedNote: x.tajweedNote || undefined,
+                    nextAssignment: x.nextAssignment || undefined,
+                    evaluationScore: x.evaluationScore || undefined,
+                    createdAt: formatTs(x.createdAt),
+                  };
+                })
+              );
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'lessons')
+          )
+        );
+      } else {
+        setSessions([]);
+      }
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'users'), limit(50)),
-          (snap) => {
-            setAllUsers(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  uid: x.uid,
-                  username: typeof x.username === 'string' ? x.username : undefined,
-                  displayName: x.displayName,
-                  role: normalizeCanonicalRole(x.role),
-                  accountStatus: x.accountStatus,
-                  canManageAdmins: Boolean(x.canManageAdmins === true || x.canManageManagers === true),
-                  createdAt: formatTs(x.createdAt),
-                };
-              })
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'users')
-        )
-      );
+      if (role === 'super_admin') {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'users'), limit(100)),
+            (snap) => {
+              setAllUsers(
+                snap.docs.map((d) => {
+                  const x = d.data();
+                  const st: AccountStatus =
+                    x.accountStatus === 'approved' || x.accountStatus === 'suspended'
+                      ? x.accountStatus
+                      : 'pending';
+                  const active = typeof x.active === 'boolean' ? x.active : st !== 'suspended';
+                  const r = normalizeCanonicalRole(x.role);
+                  return {
+                    uid: x.uid || d.id,
+                    name:
+                      typeof x.name === 'string'
+                        ? x.name
+                        : typeof x.displayName === 'string'
+                        ? x.displayName
+                        : 'مستخدم',
+                    username: typeof x.username === 'string' ? x.username : undefined,
+                    email: typeof x.email === 'string' ? x.email : '',
+                    role: r,
+                    active,
+                    mustChangePassword: Boolean(x.mustChangePassword === true),
+                    permissions:
+                      r === 'super_admin'
+                        ? ALL_ADMIN_PERMISSIONS
+                        : sanitizeClientPermissions(x.permissions),
+                    accountStatus: !active ? 'suspended' : st,
+                    createdAt: formatTs(x.createdAt),
+                    updatedAt: formatTs(x.updatedAt),
+                  };
+                })
+              );
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+          )
+        );
+      } else if (
+        canPerm('manage_students') ||
+        canPerm('manage_teachers') ||
+        canPerm('manage_accounts')
+      ) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'users'), where('role', 'in', ['student', 'teacher']), limit(100)),
+            (snap) => {
+              setAllUsers(
+                snap.docs.map((d) => {
+                  const x = d.data();
+                  const st: AccountStatus =
+                    x.accountStatus === 'approved' || x.accountStatus === 'suspended'
+                      ? x.accountStatus
+                      : 'pending';
+                  const active = typeof x.active === 'boolean' ? x.active : st !== 'suspended';
+                  return {
+                    uid: x.uid || d.id,
+                    name:
+                      typeof x.name === 'string'
+                        ? x.name
+                        : typeof x.displayName === 'string'
+                        ? x.displayName
+                        : 'مستخدم',
+                    username: typeof x.username === 'string' ? x.username : undefined,
+                    email: typeof x.email === 'string' ? x.email : '',
+                    role: normalizeCanonicalRole(x.role),
+                    active,
+                    mustChangePassword: Boolean(x.mustChangePassword === true),
+                    permissions: sanitizeClientPermissions(x.permissions),
+                    accountStatus: !active ? 'suspended' : st,
+                    createdAt: formatTs(x.createdAt),
+                    updatedAt: formatTs(x.updatedAt),
+                  };
+                })
+              );
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+          )
+        );
+      } else {
+        setAllUsers([]);
+      }
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'payments'), limit(50)),
-          (snap) => {
-            setPayments(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  id: d.id,
-                  enrollmentId: x.enrollmentId,
-                  studentId: x.studentId,
-                  studentName: x.studentName,
-                  courseId: x.courseId,
-                  amountEgp: x.amountEgp,
-                  paymentMethod: x.paymentMethod,
-                  referenceNote: x.referenceNote || undefined,
-                  recordedByUid: x.recordedByUid,
-                  recordedByEmail: x.recordedByEmail,
-                  createdAt: formatTs(x.createdAt),
-                };
-              })
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
-        )
-      );
+      if (canPerm('manage_payments') || canPerm('manage_enrollments')) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'payments'), limit(50)),
+            (snap) => {
+              setPayments(
+                snap.docs.map((d) => {
+                  const x = d.data();
+                  return {
+                    id: d.id,
+                    enrollmentId: x.enrollmentId,
+                    studentId: x.studentId,
+                    studentName: x.studentName,
+                    courseId: x.courseId,
+                    amountEgp: x.amountEgp,
+                    paymentMethod: x.paymentMethod,
+                    referenceNote: x.referenceNote || undefined,
+                    recordedByUid: x.recordedByUid,
+                    recordedByEmail: x.recordedByEmail,
+                    createdAt: formatTs(x.createdAt),
+                  };
+                })
+              );
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
+          )
+        );
+      } else {
+        setPayments([]);
+      }
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(50)),
-          (snap) => {
-            setAuditLogs(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  id: d.id,
-                  actorUid: x.actorUid,
-                  actorEmail: x.actorEmail,
-                  actionType: x.actionType,
-                  targetCollection: x.targetCollection,
-                  targetId: x.targetId,
-                  summary: x.summary,
-                  createdAt: formatTs(x.createdAt),
-                };
-              })
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'auditLogs')
-        )
-      );
+      if (canPerm('view_audit')) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'auditLogs'), orderBy('createdAt', 'desc'), limit(50)),
+            (snap) => {
+              setAuditLogs(
+                snap.docs.map((d) => {
+                  const x = d.data();
+                  return {
+                    id: d.id,
+                    actorUid: x.actorUid,
+                    actorEmail: x.actorEmail,
+                    actionType: x.actionType,
+                    targetCollection: x.targetCollection,
+                    targetId: x.targetId,
+                    summary: x.summary,
+                    createdAt: formatTs(x.createdAt),
+                  };
+                })
+              );
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'auditLogs')
+          )
+        );
+      } else {
+        setAuditLogs([]);
+      }
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'inquiries'), limit(50)),
-          (snap) => {
-            setInquiries(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  id: d.id,
-                  senderUid: x.senderUid,
-                  name: x.name,
-                  contactInfo: x.contactInfo,
-                  topic: x.topic,
-                  message: x.message,
-                  replied: Boolean(x.replied),
-                  createdAt: formatTs(x.createdAt),
-                };
-              })
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'inquiries')
-        )
-      );
+      if (canPerm('manage_inquiries')) {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'inquiries'), limit(50)),
+            (snap) => {
+              setInquiries(
+                snap.docs.map((d) => {
+                  const x = d.data();
+                  return {
+                    id: d.id,
+                    senderUid: x.senderUid,
+                    name: x.name,
+                    contactInfo: x.contactInfo,
+                    topic: x.topic,
+                    message: x.message,
+                    replied: Boolean(x.replied),
+                    createdAt: formatTs(x.createdAt),
+                  };
+                })
+              );
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'inquiries')
+          )
+        );
+      } else {
+        setInquiries([]);
+      }
     } else if (role === 'teacher') {
       unsubs.push(
         onSnapshot(
@@ -1573,19 +1724,40 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, firebaseUser, authSession?.uid, authSession?.role, authSession?.accountStatus, authSession?.emailVerified]);
+  }, [
+    authReady,
+    firebaseUser,
+    authSession?.uid,
+    authSession?.role,
+    authSession?.accountStatus,
+    authSession?.active,
+    authSession?.mustChangePassword,
+    authSession?.emailVerified,
+    (authSession?.permissions || []).join(','),
+  ]);
 
   // Independent per-course protected materials subscription:
   // ONLY subscribes to courses/{courseId}/materials when the verified user has active permission for THAT specific courseId.
   useEffect(() => {
-    if (!authReady || !firebaseUser || !authSession || !firebaseUser.emailVerified) {
+    if (
+      !authReady ||
+      !firebaseUser ||
+      !authSession ||
+      !firebaseUser.emailVerified ||
+      !authSession.active ||
+      authSession.accountStatus === 'suspended' ||
+      authSession.mustChangePassword
+    ) {
       setCourseMaterials({});
       return;
     }
 
     const courseIds: CourseId[] = ['noor-albayan', 'tuhfat-alatfal', 'tajweed-correction'];
     const entitledCourses = courseIds.filter((courseId) => {
-      if (isStaffRole(authSession.role)) return true;
+      if (authSession.role === 'super_admin') return true;
+      if (authSession.role === 'admin') {
+        return (authSession.permissions || []).includes('manage_courses');
+      }
       if (authSession.accountStatus !== 'approved') return false;
       if (authSession.role === 'teacher') {
         return (
@@ -1690,7 +1862,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const ensureUserProfileDocs = async (
     user: User,
     role: 'student' | 'teacher',
-    displayName: string,
+    nameValue: string,
     privateInfo?: { phone: string; ageGroup?: string; learningLevel?: string }
   ) => {
     if (!user.emailVerified) return;
@@ -1698,41 +1870,36 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     // Never overwrite or downgrade an administrator or super_admin profile
     try {
       const tokenRes = await user.getIdTokenResult();
-      if (
-        tokenRes.claims?.role === 'super_admin' ||
-        tokenRes.claims?.super_admin === true ||
-        tokenRes.claims?.superAdmin === true ||
-        tokenRes.claims?.admin === true ||
-        tokenRes.claims?.role === 'admin' ||
-        tokenRes.claims?.manager === true ||
-        tokenRes.claims?.role === 'manager'
-      ) {
+      if (tokenRes.claims?.role === 'super_admin' || tokenRes.claims?.role === 'admin') {
         return;
       }
-      const adminSnap = await getDoc(doc(db, 'admins', user.uid));
-      if (adminSnap.exists()) return;
     } catch {
       // proceed if not staff
     }
 
     const userRef = doc(db, 'users', user.uid);
     const existingSnap = await getDoc(userRef);
-    const safeName = clampString(displayName, 2, 100, 'مستخدم');
+    const safeName = clampString(nameValue, 2, 100, 'مستخدم');
+    const safeEmail = clampString((user.email || 'user@example.com').toLowerCase(), 3, 150, 'user@example.com');
 
     if (!existingSnap.exists()) {
       try {
         const batch = writeBatch(db);
         batch.set(userRef, {
           uid: user.uid,
-          displayName: safeName,
+          name: safeName,
+          email: safeEmail,
           role,
+          active: true,
+          mustChangePassword: false,
+          permissions: [],
           accountStatus: 'pending',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
         batch.set(doc(db, 'users', user.uid, 'private', 'info'), {
           uid: user.uid,
-          email: clampString(user.email || '', 3, 150, 'user@example.com'),
+          email: safeEmail,
           phone: clampString(privateInfo?.phone || '0100000000', 6, 30, '0100000000'),
           ageGroup: clampString(privateInfo?.ageGroup || '', 0, 60),
           learningLevel: clampString(privateInfo?.learningLevel || '', 0, 500),
@@ -1750,16 +1917,11 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const cred = await signInWithPopup(auth, googleProvider);
       const user = cred.user;
       const tokenResult = await user.getIdTokenResult(true);
+      const rawClaimRole = tokenResult.claims?.role;
       const hasExistingRoleClaim =
-        tokenResult.claims?.role === 'super_admin' ||
-        tokenResult.claims?.super_admin === true ||
-        tokenResult.claims?.superAdmin === true ||
-        tokenResult.claims?.admin === true ||
-        tokenResult.claims?.role === 'admin' ||
-        tokenResult.claims?.role === 'manager' ||
-        tokenResult.claims?.manager === true ||
-        tokenResult.claims?.role === 'teacher' ||
-        tokenResult.claims?.teacher === true;
+        rawClaimRole === 'super_admin' ||
+        rawClaimRole === 'admin' ||
+        rawClaimRole === 'teacher';
       if (!hasExistingRoleClaim) {
         await ensureUserProfileDocs(
           user,
@@ -1821,11 +1983,6 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return resolveUserSession(cred.user, true);
       }
 
-      if (resp.status === 503 && cleaned.includes('@')) {
-        const cred = await signInWithEmailAndPassword(auth, cleaned, password);
-        return resolveUserSession(cred.user, true);
-      }
-
       throw new Error(data.message || 'اسم المستخدم أو كلمة المرور غير صحيحة.');
     } catch (err) {
       if (err instanceof Error && !('code' in err)) {
@@ -1868,13 +2025,13 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const saveStudentProfile = async (payload: {
-    displayName: string;
+    name: string;
     phone: string;
     ageGroup: string;
     learningLevel: string;
   }) => {
     if (!firebaseUser) throw new Error('يجب تسجيل الدخول أولاً.');
-    await ensureUserProfileDocs(firebaseUser, 'student', payload.displayName, {
+    await ensureUserProfileDocs(firebaseUser, 'student', payload.name, {
       phone: payload.phone,
       ageGroup: payload.ageGroup,
       learningLevel: payload.learningLevel,
@@ -1883,14 +2040,19 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', firebaseUser.uid), {
-        displayName: clampString(payload.displayName, 2, 100, 'طالب'),
+        name: clampString(payload.name, 2, 100, 'طالب'),
         updatedAt: serverTimestamp(),
       });
       batch.set(
         doc(db, 'users', firebaseUser.uid, 'private', 'info'),
         {
           uid: firebaseUser.uid,
-          email: clampString(firebaseUser.email || '', 3, 150, 'student@example.com'),
+          email: clampString(
+            (firebaseUser.email || 'student@example.com').toLowerCase(),
+            3,
+            150,
+            'student@example.com'
+          ),
           phone: clampString(payload.phone, 6, 30, '0100000000'),
           ageGroup: clampString(payload.ageGroup, 0, 60),
           learningLevel: clampString(payload.learningLevel, 0, 500),
@@ -1905,52 +2067,87 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
+  const completeMandatoryPasswordChange = async (
+    currentPassword: string,
+    newPassword: string
+  ): Promise<void> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.email) {
+      throw new Error('يجب تسجيل الدخول أولاً.');
+    }
+    if (!currentPassword) {
+      throw new Error('يرجى إدخال كلمة المرور الحالية.');
+    }
+    if (
+      newPassword.length < 10 ||
+      !/[A-Za-z]/.test(newPassword) ||
+      !/\d/.test(newPassword)
+    ) {
+      throw new Error('كلمة المرور الجديدة يجب أن لا تقل عن 10 أحرف وتشمل حروفاً وأرقاماً.');
+    }
+    if (currentPassword === newPassword) {
+      throw new Error('كلمة المرور الجديدة يجب أن تختلف عن كلمة المرور المؤقتة الحالية.');
+    }
+
+    try {
+      const credential = EmailAuthProvider.credential(currentUser.email, currentPassword);
+      await reauthenticateWithCredential(currentUser, credential);
+      await updatePassword(currentUser, newPassword);
+      const idToken = await currentUser.getIdToken(true);
+
+      const res = await fetch('/api/auth/complete-password-change', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({}),
+      });
+      const data = (await res.json().catch(() => ({}))) as { message?: string };
+      if (!res.ok) {
+        throw new Error(data.message || 'تعذر توثيق تغيير كلمة المرور في الخادم.');
+      }
+
+      await currentUser.getIdToken(true);
+      await resolveUserSession(currentUser, true);
+    } catch (err) {
+      if (err instanceof Error && !('code' in err)) {
+        throw err;
+      }
+      const formatted = formatFirebaseAuthError(err);
+      throw Object.assign(new Error(formatted.message), { code: formatted.code });
+    }
+  };
+
+  const hasPermission = useCallback(
+    (permission: AdminPermission): boolean => {
+      if (!authSession || !authSession.active || authSession.accountStatus !== 'approved') {
+        return false;
+      }
+      if (authSession.role === 'super_admin' || authSession.isSuperAdmin) return true;
+      if (authSession.role === 'admin') {
+        return (authSession.permissions || []).includes(permission);
+      }
+      return false;
+    },
+    [authSession]
+  );
+
   const logout = async () => {
     setAdminAccountModalOpen(false);
-    setSecretAdminVerified(false);
-    await fetch('/api/secure-admin/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
     await signOut(auth);
     navigate('home');
   };
-
-  const verifySecretAdminSession = useCallback(async (): Promise<boolean> => {
-    try {
-      const headers: Record<string, string> = {};
-      if (
-        firebaseUser &&
-        firebaseUser.emailVerified &&
-        isStaffRole(authSession?.role) &&
-        authSession?.accountStatus === 'approved'
-      ) {
-        const token = await firebaseUser.getIdToken();
-        headers.Authorization = `Bearer ${token}`;
-      }
-      const resp = await fetch('/api/secure-admin/session', {
-        credentials: 'include',
-        headers,
-      });
-      const data = (await resp.json().catch(() => ({}))) as { verified?: boolean };
-      const ok = Boolean(resp.ok && data.verified);
-      setSecretAdminVerified(ok);
-      return ok;
-    } catch {
-      setSecretAdminVerified(false);
-      return false;
-    }
-  }, [firebaseUser, authSession?.role, authSession?.accountStatus]);
-
-  useEffect(() => {
-    if (adminAccountModalOpen) {
-      void verifySecretAdminSession();
-    }
-  }, [adminAccountModalOpen, verifySecretAdminSession]);
 
   const openAdminAccountModal = () => {
     if (
       firebaseUser &&
       firebaseUser.emailVerified &&
       isStaffRole(authSession?.role) &&
-      authSession?.accountStatus === 'approved'
+      authSession?.active &&
+      authSession?.accountStatus === 'approved' &&
+      !authSession?.mustChangePassword
     ) {
       setAdminAccountModalOpen(true);
     }
@@ -1973,7 +2170,9 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       !firebaseUser ||
       !firebaseUser.emailVerified ||
       !isStaffRole(authSession?.role) ||
-      authSession?.accountStatus !== 'approved'
+      !authSession?.active ||
+      authSession?.accountStatus !== 'approved' ||
+      authSession?.mustChangePassword
     ) {
       throw new Error('صلاحية الإدارة الموثقة مطلوبة لتنفيذ هذا الإجراء.');
     }
@@ -2164,7 +2363,8 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       valid?: boolean;
       email?: string;
       fullName?: string;
-      role?: 'teacher' | 'admin' | 'manager';
+      role?: 'teacher' | 'admin';
+      permissions?: AdminPermission[];
       expiresAt?: string;
       message?: string;
     };
@@ -2176,6 +2376,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       email: data.email,
       fullName: data.fullName || '',
       role: data.role === 'teacher' ? 'teacher' : 'admin',
+      permissions: sanitizeClientPermissions(data.permissions),
       expiresAt: data.expiresAt || '',
     };
   };
@@ -2184,7 +2385,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     token: string;
     fullName?: string;
     phone?: string;
-  }): Promise<{ role: 'teacher' | 'admin'; canManageAdmins: boolean; name: string }> => {
+  }): Promise<{ role: 'teacher' | 'admin'; permissions: AdminPermission[]; name: string }> => {
     if (!auth.currentUser) {
       throw new Error('يجب تسجيل الدخول أو إنشاء حساب بالبريد المدعو أولاً.');
     }
@@ -2199,9 +2400,8 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
-      role?: 'teacher' | 'admin' | 'manager';
-      canManageAdmins?: boolean;
-      canManageManagers?: boolean;
+      role?: 'teacher' | 'admin';
+      permissions?: AdminPermission[];
       name?: string;
       message?: string;
     };
@@ -2213,7 +2413,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     clearPendingInviteToken();
     return {
       role: data.role === 'teacher' ? 'teacher' : 'admin',
-      canManageAdmins: Boolean(data.canManageAdmins ?? data.canManageManagers),
+      permissions: sanitizeClientPermissions(data.permissions),
       name: data.name || auth.currentUser.displayName || 'مستخدم',
     };
   };
@@ -2410,6 +2610,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const studentSnap = await getDoc(studentUserRef);
       if (studentSnap.exists() && studentSnap.data().accountStatus !== 'approved') {
         batch.update(studentUserRef, {
+          active: true,
           accountStatus: 'approved',
           updatedAt: serverTimestamp(),
         });
@@ -2528,6 +2729,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const studentSnap = await getDoc(doc(db, 'users', enr.studentId));
       if (studentSnap.exists() && studentSnap.data().accountStatus !== 'approved') {
         batch.update(doc(db, 'users', enr.studentId), {
+          active: true,
           accountStatus: 'approved',
           updatedAt: serverTimestamp(),
         });
@@ -2749,6 +2951,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (status === 'approved') {
         batch.update(doc(db, 'users', teacherId), {
           role: 'teacher',
+          active: true,
           accountStatus: 'approved',
           updatedAt: serverTimestamp(),
         });
@@ -2766,6 +2969,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
       } else if (status === 'rejected') {
         batch.update(doc(db, 'users', teacherId), {
+          active: false,
           accountStatus: 'suspended',
           updatedAt: serverTimestamp(),
         });
@@ -2800,6 +3004,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', uid), {
+        active: accountStatus !== 'suspended',
         accountStatus,
         updatedAt: serverTimestamp(),
       });
@@ -2866,6 +3071,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const studentSnap = await getDoc(doc(db, 'users', enr.studentId));
       if (studentSnap.exists() && studentSnap.data().accountStatus !== 'approved') {
         batch.update(doc(db, 'users', enr.studentId), {
+          active: true,
           accountStatus: 'approved',
           updatedAt: serverTimestamp(),
         });
@@ -3915,12 +4121,12 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         resendVerificationEmail,
         refreshAuthUser,
         saveStudentProfile,
+        completeMandatoryPasswordChange,
+        hasPermission,
         logout,
         adminAccountModalOpen,
-        secretAdminVerified,
         openAdminAccountModal,
         closeAdminAccountModal,
-        verifySecretAdminSession,
         fetchManagedAccounts,
         createManagedAccount,
         updateManagedAccount,

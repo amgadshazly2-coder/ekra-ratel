@@ -22,7 +22,9 @@ import {
 } from 'lucide-react';
 import { useAcademy } from '../context/AcademyContext';
 import {
+  ADMIN_PERMISSION_LIST,
   AccountStatus,
+  AdminPermission,
   CourseId,
   InvitationRecord,
   InvitationStatus,
@@ -30,6 +32,12 @@ import {
   TeacherApplicationStatus,
   UserRole,
 } from '../types/academy';
+
+const DEFAULT_ADMIN_PERMISSIONS: AdminPermission[] = [
+  'manage_enrollments',
+  'manage_students',
+  'manage_schedule',
+];
 
 const AVAILABILITY_PRESETS = [
   'الفترة الصباحية (9 ص - 1 م)',
@@ -70,6 +78,7 @@ export const AdminAccountManagerModal: React.FC = () => {
     auth,
     firebaseUser,
     coursesCatalog,
+    hasPermission,
     adminAccountModalOpen,
     closeAdminAccountModal,
     fetchManagedAccounts,
@@ -83,15 +92,17 @@ export const AdminAccountManagerModal: React.FC = () => {
     revokeInvitation,
   } = useAcademy();
 
+  const isSuperAdminCaller = Boolean(auth?.isSuperAdmin || auth?.role === 'super_admin');
+
   const isAuthorizedStaff = Boolean(
     adminAccountModalOpen &&
       (auth?.role === 'super_admin' || auth?.role === 'admin') &&
       auth.accountStatus === 'approved' &&
-      firebaseUser?.emailVerified
+      auth.active !== false &&
+      !auth.mustChangePassword &&
+      firebaseUser?.emailVerified &&
+      (isSuperAdminCaller || hasPermission('manage_accounts') || hasPermission('manage_teachers'))
   );
-
-  const isSuperAdminCaller = Boolean(auth?.isSuperAdmin || auth?.role === 'super_admin');
-  const canManageAdmins = Boolean(isSuperAdminCaller || auth?.canManageAdmins);
 
   const [activeTab, setActiveTab] = useState<'create' | 'invite' | 'manage'>('create');
 
@@ -106,7 +117,8 @@ export const AdminAccountManagerModal: React.FC = () => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPasswords, setShowPasswords] = useState(false);
   const [accountRole, setAccountRole] = useState<'teacher' | 'admin'>('teacher');
-  const [createCanManageAdmins, setCreateCanManageAdmins] = useState(false);
+  const [createPermissions, setCreatePermissions] =
+    useState<AdminPermission[]>(DEFAULT_ADMIN_PERMISSIONS);
   const [requiresApproval, setRequiresApproval] = useState(false);
 
   // Teacher-specific fields
@@ -129,7 +141,8 @@ export const AdminAccountManagerModal: React.FC = () => {
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteFullName, setInviteFullName] = useState('');
   const [inviteRole, setInviteRole] = useState<'teacher' | 'admin'>('teacher');
-  const [inviteCanManageAdmins, setInviteCanManageAdmins] = useState(false);
+  const [invitePermissions, setInvitePermissions] =
+    useState<AdminPermission[]>(DEFAULT_ADMIN_PERMISSIONS);
   const [inviteExpiresInHours, setInviteExpiresInHours] = useState<number>(72);
   const [invitePhone, setInvitePhone] = useState('');
   const [inviteQualifications, setInviteQualifications] = useState('');
@@ -156,7 +169,7 @@ export const AdminAccountManagerModal: React.FC = () => {
   const [editEmail, setEditEmail] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('teacher');
-  const [editCanManageAdmins, setEditCanManageAdmins] = useState(false);
+  const [editPermissions, setEditPermissions] = useState<AdminPermission[]>([]);
   const [editQualifications, setEditQualifications] = useState('');
   const [editExperience, setEditExperience] = useState('');
   const [editSpecialties, setEditSpecialties] = useState<CourseId[]>(['noor-albayan']);
@@ -236,7 +249,7 @@ export const AdminAccountManagerModal: React.FC = () => {
       if (statusFilter !== 'all' && acc.accountStatus !== statusFilter) return false;
       if (!q) return true;
       return (
-        acc.displayName.toLowerCase().includes(q) ||
+        acc.name.toLowerCase().includes(q) ||
         (acc.username || '').toLowerCase().includes(q) ||
         acc.email.toLowerCase().includes(q) ||
         acc.phone.toLowerCase().includes(q) ||
@@ -339,8 +352,7 @@ export const AdminAccountManagerModal: React.FC = () => {
         password: provisioningMode === 'direct_password' ? password : undefined,
         confirmPassword: provisioningMode === 'direct_password' ? confirmPassword : undefined,
         role: accountRole,
-        canManageAdmins:
-          isSuperAdminCaller && accountRole === 'admin' ? createCanManageAdmins : false,
+        permissions: isSuperAdminCaller && accountRole === 'admin' ? createPermissions : undefined,
         requiresApproval: accountRole === 'teacher' ? requiresApproval : false,
         phone: phone.trim() || undefined,
         qualifications: accountRole === 'teacher' ? qualifications.trim() || undefined : undefined,
@@ -358,8 +370,8 @@ export const AdminAccountManagerModal: React.FC = () => {
 
       setNotice(
         accountRole === 'admin'
-          ? `تم إنشاء حساب المدير (${created.displayName}${created.username ? ` — @${created.username}` : ''}).`
-          : `تم إنشاء حساب المعلم (${created.displayName}${created.username ? ` — @${created.username}` : ''}) بحالة ${
+          ? `تم إنشاء حساب المدير (${created.name}${created.username ? ` — @${created.username}` : ''}).`
+          : `تم إنشاء حساب المعلم (${created.name}${created.username ? ` — @${created.username}` : ''}) بحالة ${
               created.accountStatus === 'pending' ? 'بانتظار الاعتماد' : 'معتمد ومفعّل'
             }.`
       );
@@ -369,7 +381,7 @@ export const AdminAccountManagerModal: React.FC = () => {
       setEmail('');
       setPassword('');
       setConfirmPassword('');
-      setCreateCanManageAdmins(false);
+      setCreatePermissions(DEFAULT_ADMIN_PERMISSIONS);
       setPhone('');
       setQualifications('');
       setExperienceSummary('');
@@ -403,8 +415,7 @@ export const AdminAccountManagerModal: React.FC = () => {
         email: normEmail,
         fullName: inviteFullName.trim(),
         role: inviteRole,
-        canManageAdmins:
-          isSuperAdminCaller && inviteRole === 'admin' ? inviteCanManageAdmins : false,
+        permissions: isSuperAdminCaller && inviteRole === 'admin' ? invitePermissions : undefined,
         expiresInHours: inviteExpiresInHours,
         phone: invitePhone.trim() || undefined,
         qualifications:
@@ -420,7 +431,7 @@ export const AdminAccountManagerModal: React.FC = () => {
       setInviteFullName('');
       setInvitePhone('');
       setInviteQualifications('');
-      setInviteCanManageAdmins(false);
+      setInvitePermissions(DEFAULT_ADMIN_PERMISSIONS);
       await loadInvitations();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر إنشاء الدعوة.');
@@ -452,7 +463,7 @@ export const AdminAccountManagerModal: React.FC = () => {
       const updated = await updateManagedAccount(acc.uid, { accountStatus: nextStatus });
       setAccounts((prev) => prev.map((item) => (item.uid === acc.uid ? updated : item)));
       setNotice(
-        `تم تحديث حالة حساب ${updated.displayName} إلى (${STATUS_LABELS[updated.accountStatus]}).`
+        `تم تحديث حالة حساب ${updated.name} إلى (${STATUS_LABELS[updated.accountStatus]}).`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تحديث حالة الحساب.');
@@ -470,7 +481,7 @@ export const AdminAccountManagerModal: React.FC = () => {
     try {
       const updated = await updateManagedAccount(acc.uid, { role: nextRole });
       setAccounts((prev) => prev.map((item) => (item.uid === acc.uid ? updated : item)));
-      setNotice(`تم تحديث دور ${updated.displayName} إلى (${ROLE_LABELS[updated.role]}).`);
+      setNotice(`تم تحديث دور ${updated.name} إلى (${ROLE_LABELS[updated.role]}).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تعديل الدور.');
     } finally {
@@ -486,7 +497,7 @@ export const AdminAccountManagerModal: React.FC = () => {
     try {
       const link = await generateManagedAccountSetupLink(acc.uid);
       setGeneratedSetupLink(link);
-      setNotice(`تم إصدار رابط إعداد كلمة المرور لحساب (${acc.displayName}).`);
+      setNotice(`تم إصدار رابط إعداد كلمة المرور لحساب (${acc.name}).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر إنشاء رابط إعداد كلمة المرور.');
     } finally {
@@ -498,12 +509,12 @@ export const AdminAccountManagerModal: React.FC = () => {
     setEditingUid(acc.uid);
     setResettingPwUid(null);
     setConfirmDeleteUid(null);
-    setEditFullName(acc.displayName);
+    setEditFullName(acc.name);
     setEditUsername(acc.username || '');
     setEditEmail(acc.email || '');
     setEditPhone(acc.phone || '');
     setEditRole(acc.role);
-    setEditCanManageAdmins(Boolean(acc.canManageAdmins));
+    setEditPermissions(Array.isArray(acc.permissions) ? acc.permissions : []);
     setEditQualifications(acc.teacherProfile?.qualifications || '');
     setEditExperience(acc.teacherProfile?.experienceSummary || '');
     setEditSpecialties(
@@ -527,14 +538,15 @@ export const AdminAccountManagerModal: React.FC = () => {
       const isTargetSuperAdmin = Boolean(acc.isSuperAdmin || acc.role === 'super_admin');
       const canModifyRole = acc.uid !== auth?.uid && !isTargetSuperAdmin;
       const updated = await updateManagedAccount(acc.uid, {
+        name: editFullName.trim(),
         fullName: editFullName.trim(),
         username: editUsername.trim() ? editUsername.trim().toLowerCase() : undefined,
         email: editEmail.trim() ? editEmail.trim().toLowerCase() : undefined,
         phone: editPhone.trim() || undefined,
         role: canModifyRole ? editRole : undefined,
-        canManageAdmins:
+        permissions:
           isSuperAdminCaller && !isTargetSuperAdmin && editRole === 'admin'
-            ? editCanManageAdmins
+            ? editPermissions
             : undefined,
         ...(isTeacher
           ? {
@@ -549,7 +561,7 @@ export const AdminAccountManagerModal: React.FC = () => {
       setAccounts((prev) => prev.map((item) => (item.uid === acc.uid ? updated : item)));
       setPendingRoleEdits((prev) => ({ ...prev, [acc.uid]: updated.role }));
       setEditingUid(null);
-      setNotice(`تم حفظ تعديلات حساب (${updated.displayName}) بنجاح.`);
+      setNotice(`تم حفظ تعديلات حساب (${updated.name}) بنجاح.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر حفظ تعديلات الحساب.');
     } finally {
@@ -579,7 +591,7 @@ export const AdminAccountManagerModal: React.FC = () => {
       setResettingPwUid(null);
       setNewUserPassword('');
       setConfirmNewUserPassword('');
-      setNotice(`تمت إعادة تعيين كلمة مرور (${acc.displayName}) وإبطال الجلسات القديمة.`);
+      setNotice(`تمت إعادة تعيين كلمة مرور (${acc.name}) وإبطال الجلسات القديمة.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر إعادة تعيين كلمة المرور.');
     } finally {
@@ -595,7 +607,7 @@ export const AdminAccountManagerModal: React.FC = () => {
       await deleteManagedAccount(acc.uid);
       setAccounts((prev) => prev.filter((item) => item.uid !== acc.uid));
       setConfirmDeleteUid(null);
-      setNotice(`تم حذف حساب (${acc.displayName}) نهائياً وتوثيق الإجراء في سجل التدقيق.`);
+      setNotice(`تم حذف حساب (${acc.name}) نهائياً وتوثيق الإجراء في سجل التدقيق.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر حذف الحساب.');
     } finally {
@@ -777,7 +789,7 @@ export const AdminAccountManagerModal: React.FC = () => {
                   نوع الحساب المراد إنشاؤه *
                 </label>
                 <div
-                  className={`grid grid-cols-1 ${canManageAdmins ? 'sm:grid-cols-2' : ''} gap-3`}
+                  className={`grid grid-cols-1 ${isSuperAdminCaller ? 'sm:grid-cols-2' : ''} gap-3`}
                 >
                   <button
                     type="button"
@@ -798,7 +810,7 @@ export const AdminAccountManagerModal: React.FC = () => {
                     </p>
                   </button>
 
-                  {canManageAdmins && (
+                  {isSuperAdminCaller && (
                     <button
                       type="button"
                       onClick={() => setAccountRole('admin')}
@@ -814,28 +826,70 @@ export const AdminAccountManagerModal: React.FC = () => {
                           accountRole === 'admin' ? 'text-[#FAF7F0]/80' : 'text-[#4B5851]'
                         }`}
                       >
-                        إدارة الطلاب والمعلمين والدورات والجداول والمدفوعات المصرح بها
+                        تعيين صلاحيات تفصيلية دقيقة عبر المدير العام فقط
                       </p>
                     </button>
                   )}
                 </div>
 
-                {!canManageAdmins && (
+                {!isSuperAdminCaller && (
                   <p className="text-[11px] text-[#4B5851]">
-                    إنشاء حسابات المديرين متاح فقط للمدير العام أو لمن فُوِّض صراحةً بذلك.
+                    إنشاء أو ترقية حسابات المديرين متاح حصرياً للمدير العام للنظام (Super Admin).
                   </p>
                 )}
 
                 {isSuperAdminCaller && accountRole === 'admin' && (
-                  <label className="inline-flex items-center gap-2 pt-2 text-xs font-medium text-[#18201C] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={createCanManageAdmins}
-                      onChange={(e) => setCreateCanManageAdmins(e.target.checked)}
-                      className="accent-[#0D4A38]"
-                    />
-                    <span>تفويض هذا المدير صلاحية إنشاء وإدارة حسابات مديرين آخرين</span>
-                  </label>
+                  <div className="pt-2 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#0D4A38]">
+                        الصلاحيات الممنوحة لهذا المدير:
+                      </span>
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setCreatePermissions(ADMIN_PERMISSION_LIST.map((p) => p.key))}
+                          className="text-[#0D4A38] underline cursor-pointer"
+                        >
+                          تحديد الكل
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCreatePermissions([])}
+                          className="text-[#4B5851] underline cursor-pointer"
+                        >
+                          مسح الكل
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {ADMIN_PERMISSION_LIST.map((perm) => {
+                        const checked = createPermissions.includes(perm.key);
+                        return (
+                          <label
+                            key={perm.key}
+                            className="flex items-start gap-2 p-2 rounded-lg bg-[#FFFDF9] border border-[#E2D9C5] text-xs cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                setCreatePermissions((prev) =>
+                                  e.target.checked
+                                    ? Array.from(new Set([...prev, perm.key]))
+                                    : prev.filter((item) => item !== perm.key)
+                                )
+                              }
+                              className="mt-0.5 accent-[#0D4A38]"
+                            />
+                            <div>
+                              <p className="font-semibold text-[#18201C]">{perm.label}</p>
+                              <p className="text-[11px] text-[#4B5851]">{perm.description}</p>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
               </div>
 
@@ -1188,7 +1242,7 @@ export const AdminAccountManagerModal: React.FC = () => {
                       className="w-full px-3.5 py-2.5 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-sm"
                     >
                       <option value="teacher">معلم معتمد (Teacher)</option>
-                      {canManageAdmins && (
+                      {isSuperAdminCaller && (
                         <option value="admin">مدير أكاديمية (Admin)</option>
                       )}
                     </select>
@@ -1225,15 +1279,36 @@ export const AdminAccountManagerModal: React.FC = () => {
                 </div>
 
                 {isSuperAdminCaller && inviteRole === 'admin' && (
-                  <label className="inline-flex items-center gap-2 text-xs font-medium text-[#18201C] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={inviteCanManageAdmins}
-                      onChange={(e) => setInviteCanManageAdmins(e.target.checked)}
-                      className="accent-[#0D4A38]"
-                    />
-                    <span>تفويض المدعو صلاحية إنشاء وإدارة حسابات مديرين آخرين</span>
-                  </label>
+                  <div className="space-y-2 pt-1">
+                    <span className="block text-xs font-bold text-[#0D4A38]">
+                      صلاحيات المدير المدعو:
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {ADMIN_PERMISSION_LIST.map((perm) => {
+                        const checked = invitePermissions.includes(perm.key);
+                        return (
+                          <label
+                            key={perm.key}
+                            className="flex items-start gap-2 p-2 rounded-lg bg-[#FFFDF9] border border-[#E2D9C5] text-xs cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                setInvitePermissions((prev) =>
+                                  e.target.checked
+                                    ? Array.from(new Set([...prev, perm.key]))
+                                    : prev.filter((item) => item !== perm.key)
+                                )
+                              }
+                              className="mt-0.5 accent-[#0D4A38]"
+                            />
+                            <span className="font-semibold text-[#18201C]">{perm.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
 
                 {inviteRole === 'teacher' && (
@@ -1327,9 +1402,9 @@ export const AdminAccountManagerModal: React.FC = () => {
                             <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-[#F3EDE0] text-[#0D4A38] border border-[#E2D9C5]">
                               {ROLE_LABELS[inv.role]}
                             </span>
-                            {inv.canManageAdmins && (
+                            {inv.role === 'admin' && inv.permissions && inv.permissions.length > 0 && (
                               <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-[#EEF5F1] text-[#0D4A38] border border-[#0D4A38]/20">
-                                مفوّض للمديرين
+                                {inv.permissions.length} صلاحية إدارية
                               </span>
                             )}
                             <span
@@ -1442,7 +1517,7 @@ export const AdminAccountManagerModal: React.FC = () => {
                     const isTargetSuperAdmin = Boolean(acc.isSuperAdmin || acc.role === 'super_admin');
                     const targetLocked =
                       Boolean(isTargetSuperAdmin && !isSuperAdminCaller) ||
-                      Boolean(acc.role === 'admin' && !canManageAdmins);
+                      Boolean(acc.role === 'admin' && !isSuperAdminCaller);
                     const disableRoleOrDelete = isSelf || isTargetSuperAdmin || targetLocked;
 
                     const roleChoice = pendingRoleEdits[acc.uid] ?? acc.role;
@@ -1457,7 +1532,7 @@ export const AdminAccountManagerModal: React.FC = () => {
                           <div className="space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-sm sm:text-base font-bold text-[#18201C]">
-                                {acc.displayName}
+                                {acc.name}
                               </span>
                               {acc.username && (
                                 <span
@@ -1475,9 +1550,14 @@ export const AdminAccountManagerModal: React.FC = () => {
                                   مدير عام محمي
                                 </span>
                               )}
-                              {acc.canManageAdmins && !isTargetSuperAdmin && (
+                              {acc.role === 'admin' && (
                                 <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-[#EEF5F1] text-[#0D4A38] border border-[#0D4A38]/20">
-                                  مفوّض للمديرين
+                                  {acc.permissions?.length || 0} صلاحية
+                                </span>
+                              )}
+                              {acc.mustChangePassword && (
+                                <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-[#FDF5E4] text-[#8E621A] border border-[#DFC99B]">
+                                  تغيير كلمة المرور مطلوب
                                 </span>
                               )}
                               <span
@@ -1552,7 +1632,7 @@ export const AdminAccountManagerModal: React.FC = () => {
                                 >
                                   <option value="student">طالب</option>
                                   <option value="teacher">معلم</option>
-                                  {(canManageAdmins || acc.role === 'admin') && (
+                                  {(isSuperAdminCaller || acc.role === 'admin') && (
                                     <option value="admin">مدير أكاديمية</option>
                                   )}
                                 </select>
@@ -1706,7 +1786,7 @@ export const AdminAccountManagerModal: React.FC = () => {
                                     className="w-full px-3 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs"
                                   >
                                     <option value="teacher">معلم (Teacher)</option>
-                                    {(canManageAdmins || acc.role === 'admin') && (
+                                    {(isSuperAdminCaller || acc.role === 'admin') && (
                                       <option value="admin">مدير أكاديمية (Admin)</option>
                                     )}
                                     <option value="student">طالب (Student)</option>
@@ -1737,15 +1817,36 @@ export const AdminAccountManagerModal: React.FC = () => {
                             )}
 
                             {isSuperAdminCaller && !isTargetSuperAdmin && editRole === 'admin' && (
-                              <label className="inline-flex items-center gap-2 text-xs font-medium text-[#18201C] cursor-pointer">
-                                <input
-                                  type="checkbox"
-                                  checked={editCanManageAdmins}
-                                  onChange={(e) => setEditCanManageAdmins(e.target.checked)}
-                                  className="accent-[#0D4A38]"
-                                />
-                                <span>تفويض صلاحية إنشاء وإدارة حسابات المديرين</span>
-                              </label>
+                              <div className="space-y-1.5">
+                                <span className="block text-[11px] font-bold text-[#0D4A38]">
+                                  صلاحيات المدير:
+                                </span>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  {ADMIN_PERMISSION_LIST.map((perm) => {
+                                    const checked = editPermissions.includes(perm.key);
+                                    return (
+                                      <label
+                                        key={perm.key}
+                                        className="flex items-center gap-2 p-2 rounded-lg bg-[#FFFDF9] border border-[#E2D9C5] text-xs cursor-pointer"
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={(e) =>
+                                            setEditPermissions((prev) =>
+                                              e.target.checked
+                                                ? Array.from(new Set([...prev, perm.key]))
+                                                : prev.filter((item) => item !== perm.key)
+                                            )
+                                          }
+                                          className="accent-[#0D4A38]"
+                                        />
+                                        <span>{perm.label}</span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              </div>
                             )}
 
                             {(editRole === 'teacher' || acc.teacherProfile) && (
@@ -1849,7 +1950,7 @@ export const AdminAccountManagerModal: React.FC = () => {
                           >
                             <div className="flex items-center justify-between">
                               <p className="text-xs font-bold text-[#0D4A38]">
-                                إعادة تعيين كلمة المرور لحساب: {acc.displayName}
+                                إعادة تعيين كلمة المرور لحساب: {acc.name}
                               </p>
                               <button
                                 type="button"
@@ -1911,7 +2012,7 @@ export const AdminAccountManagerModal: React.FC = () => {
                             <div className="flex items-start gap-2 text-xs text-[#8A2424]">
                               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                               <span>
-                                هل أنت متأكد من حذف حساب <strong>{acc.displayName}</strong> نهائياً؟
+                                هل أنت متأكد من حذف حساب <strong>{acc.name}</strong> نهائياً؟
                                 لا يمكن التراجع عن هذا الإجراء.
                               </span>
                             </div>

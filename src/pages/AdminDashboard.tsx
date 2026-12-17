@@ -28,7 +28,9 @@ import { isCourseAccessCurrentlyValid, useAcademy } from '../context/AcademyCont
 import { ProtectedRouteGate } from '../components/ProtectedRouteGate';
 import { getFriendlyErrorMessage } from '../lib/firebase';
 import {
+  ADMIN_PERMISSION_LIST,
   AccountStatus,
+  AdminPermission,
   CourseId,
   CourseMaterialKind,
   LessonType,
@@ -37,6 +39,12 @@ import {
   StudentEnrollment,
   UserRole,
 } from '../types/academy';
+
+const DEFAULT_ADMIN_PERMISSIONS: AdminPermission[] = [
+  'manage_enrollments',
+  'manage_students',
+  'manage_schedule',
+];
 
 function getTodayIso(): string {
   return new Date().toISOString().slice(0, 10);
@@ -65,6 +73,7 @@ export const AdminDashboard: React.FC = () => {
     markNotificationRead,
     markAllNotificationsRead,
     agoraUsage,
+    hasPermission,
     assignTeacherAndSchedule,
     activateCourseSubscription,
     suspendCourseSubscription,
@@ -149,9 +158,12 @@ export const AdminDashboard: React.FC = () => {
 
   // Inline Add Admin form state
   const [newAdminName, setNewAdminName] = useState('');
+  const [newAdminUsername, setNewAdminUsername] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [newAdminConfirmPassword, setNewAdminConfirmPassword] = useState('');
+  const [newAdminPermissions, setNewAdminPermissions] =
+    useState<AdminPermission[]>(DEFAULT_ADMIN_PERMISSIONS);
   const [showNewAdminPw, setShowNewAdminPw] = useState(false);
   const [creatingAdmin, setCreatingAdmin] = useState(false);
 
@@ -167,10 +179,11 @@ export const AdminDashboard: React.FC = () => {
 
   // Inline Edit / Password Reset / Delete confirmation for Accounts & Students
   const [editingUid, setEditingUid] = useState<string | null>(null);
-  const [editDisplayName, setEditDisplayName] = useState('');
+  const [editName, setEditName] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('student');
+  const [editPermissions, setEditPermissions] = useState<AdminPermission[]>([]);
 
   const [resetPwUid, setResetPwUid] = useState<string | null>(null);
   const [resetPwValue, setResetPwValue] = useState('');
@@ -192,7 +205,11 @@ export const AdminDashboard: React.FC = () => {
   const [actionError, setActionError] = useState('');
 
   const isSuperAdmin = Boolean(sessionAuth?.isSuperAdmin || sessionAuth?.role === 'super_admin');
-  const canCreateAdmin = Boolean(isSuperAdmin || sessionAuth?.canManageAdmins);
+  const canOpenAccountModal =
+    isSuperAdmin || hasPermission('manage_accounts') || hasPermission('manage_teachers');
+  const canManageTeachersStaff =
+    isSuperAdmin || hasPermission('manage_accounts') || hasPermission('manage_teachers');
+  const canManageSettings = isSuperAdmin || hasPermission('manage_settings');
 
   const loadFullAccounts = useCallback(async () => {
     setLoadingAccounts(true);
@@ -222,16 +239,17 @@ export const AdminDashboard: React.FC = () => {
     return allUsers.map((u) => ({
       uid: u.uid,
       username: u.username,
-      displayName: u.displayName,
-      email: '',
+      name: u.name,
+      email: u.email || '',
       phone: '',
       role: u.role,
-      claimRole: u.role,
+      active: u.active,
+      mustChangePassword: Boolean(u.mustChangePassword),
+      permissions: Array.isArray(u.permissions) ? u.permissions : [],
       accountStatus: u.accountStatus,
       emailVerified: true,
-      disabled: u.accountStatus === 'suspended',
+      disabled: !u.active || u.accountStatus === 'suspended',
       isSuperAdmin: u.role === 'super_admin',
-      canManageAdmins: Boolean(u.canManageAdmins),
       createdAt: u.createdAt,
       updatedAt: u.updatedAt,
     }));
@@ -244,7 +262,7 @@ export const AdminDashboard: React.FC = () => {
       if (accountRoleFilter !== 'all' && u.role !== accountRoleFilter) return false;
       if (!q) return true;
       return (
-        u.displayName.toLowerCase().includes(q) ||
+        u.name.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
         (u.username || '').toLowerCase().includes(q) ||
         u.phone.toLowerCase().includes(q) ||
@@ -259,7 +277,7 @@ export const AdminDashboard: React.FC = () => {
       if (u.role !== 'student') return false;
       if (!q) return true;
       return (
-        u.displayName.toLowerCase().includes(q) ||
+        u.name.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
         u.phone.toLowerCase().includes(q) ||
         u.uid.toLowerCase().includes(q)
@@ -273,6 +291,75 @@ export const AdminDashboard: React.FC = () => {
   const pendingAccountsCount = allUsers.filter((u) => u.accountStatus === 'pending').length;
   const studentsCount = effectiveUsersList.filter((u) => u.role === 'student').length;
   const totalCollectedEgp = payments.reduce((sum, p) => sum + p.amountEgp, 0);
+
+  const permittedTabs = useMemo(() => {
+    const allTabs: { id: typeof tab; label: string; allowed: boolean }[] = [
+      {
+        id: 'enrollments',
+        label: `الالتحاق (${pendingEnrollmentsCount})`,
+        allowed: hasPermission('manage_enrollments'),
+      },
+      {
+        id: 'students',
+        label: `الطلاب (${studentsCount})`,
+        allowed: hasPermission('manage_students'),
+      },
+      {
+        id: 'classrooms',
+        label: `فصول الفيديو (${sessions.length})`,
+        allowed: hasPermission('manage_schedule'),
+      },
+      {
+        id: 'teachers',
+        label: `المعلمون (${pendingTeachersCount})`,
+        allowed: hasPermission('manage_teachers'),
+      },
+      {
+        id: 'payments',
+        label: 'المدفوعات اليدوية',
+        allowed: hasPermission('manage_payments'),
+      },
+      {
+        id: 'accounts',
+        label: `إدارة المستخدمين (${pendingAccountsCount})`,
+        allowed:
+          isSuperAdmin ||
+          hasPermission('manage_accounts') ||
+          hasPermission('manage_teachers') ||
+          hasPermission('manage_students'),
+      },
+      {
+        id: 'courses',
+        label: 'الدورات والمواد',
+        allowed: hasPermission('manage_courses'),
+      },
+      {
+        id: 'audit',
+        label: 'سجل التدقيق',
+        allowed: hasPermission('view_audit'),
+      },
+      {
+        id: 'inquiries',
+        label: 'الرسائل',
+        allowed: hasPermission('manage_inquiries'),
+      },
+    ];
+    return allTabs.filter((item) => item.allowed);
+  }, [
+    hasPermission,
+    isSuperAdmin,
+    pendingAccountsCount,
+    pendingEnrollmentsCount,
+    pendingTeachersCount,
+    sessions.length,
+    studentsCount,
+  ]);
+
+  useEffect(() => {
+    if (permittedTabs.length > 0 && !permittedTabs.some((t) => t.id === tab)) {
+      setTab(permittedTabs[0].id);
+    }
+  }, [permittedTabs, tab]);
 
   const handleOpenAssign = (enr: StudentEnrollment) => {
     setAssigningEnr(enr);
@@ -375,34 +462,30 @@ export const AdminDashboard: React.FC = () => {
               <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#18201C] mt-1">
                 إدارة القبول والاشتراكات والتقارير
               </h1>
-              <div>
-                <button
-                  type="button"
-                  onClick={openAdminAccountModal}
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs sm:text-sm font-semibold rounded-lg hover:bg-[#083628] cursor-pointer"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  <span>إدارة وإنشاء حسابات المديرين والمعلمين</span>
-                </button>
-              </div>
+              {canOpenAccountModal && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={openAdminAccountModal}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs sm:text-sm font-semibold rounded-lg hover:bg-[#083628] cursor-pointer"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>
+                      {isSuperAdmin
+                        ? 'إدارة وإنشاء حسابات المديرين والمعلمين'
+                        : 'إدارة حسابات المعلمين والدعوات'}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#F3EDE0] border border-[#E2D9C5] rounded-xl">
-              {[
-                { id: 'enrollments', label: `الالتحاق (${pendingEnrollmentsCount})` },
-                { id: 'students', label: `الطلاب (${studentsCount})` },
-                { id: 'classrooms', label: `فصول الفيديو (${sessions.length})` },
-                { id: 'teachers', label: `المعلمون (${pendingTeachersCount})` },
-                { id: 'payments', label: 'المدفوعات اليدوية' },
-                { id: 'accounts', label: `إدارة المستخدمين (${pendingAccountsCount})` },
-                { id: 'courses', label: 'الدورات والمواد' },
-                { id: 'audit', label: 'سجل التدقيق' },
-                { id: 'inquiries', label: 'الرسائل' },
-              ].map((item) => (
+              {permittedTabs.map((item) => (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setTab(item.id as typeof tab)}
+                  onClick={() => setTab(item.id)}
                   className={`px-3 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
                     tab === item.id
                       ? 'bg-[#0D4A38] text-[#FAF7F0]'
@@ -414,6 +497,17 @@ export const AdminDashboard: React.FC = () => {
               ))}
             </div>
           </div>
+
+          {permittedTabs.length === 0 && (
+            <div className="p-8 bg-[#FFFDF9] border border-[#DFC99B] rounded-2xl text-center space-y-2">
+              <p className="font-display text-2xl font-bold text-[#18201C]">
+                لم تُمنح صلاحيات إدارية لهذا الحساب بعد
+              </p>
+              <p className="text-sm text-[#4B5851]">
+                يرجى مراجعة المدير العام (Super Admin) لتفعيل الصلاحيات المناسبة لحسابك.
+              </p>
+            </div>
+          )}
 
           {/* KPI Reports & Notifications Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
@@ -531,7 +625,7 @@ export const AdminDashboard: React.FC = () => {
           )}
 
           {/* Enrollments Tab */}
-          {tab === 'enrollments' && (
+          {tab === 'enrollments' && hasPermission('manage_enrollments') && (
             <div className="space-y-6">
               {assigningEnr && (
                 <form
@@ -833,7 +927,7 @@ export const AdminDashboard: React.FC = () => {
           )}
 
           {/* Classrooms & Agora Free-Tier Quota Tab */}
-          {tab === 'classrooms' && (
+          {tab === 'classrooms' && hasPermission('manage_schedule') && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
               <form
                 onSubmit={handleSaveAgoraQuota}
@@ -982,7 +1076,7 @@ export const AdminDashboard: React.FC = () => {
           )}
 
           {/* Teachers Tab */}
-          {tab === 'teachers' && (
+          {tab === 'teachers' && hasPermission('manage_teachers') && (
             <div className="bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 space-y-4">
               <div className="flex items-center gap-2">
                 <Users className="w-5 h-5 text-[#0D4A38]" />
@@ -1078,7 +1172,7 @@ export const AdminDashboard: React.FC = () => {
           )}
 
           {/* Manual Payments Tab */}
-          {tab === 'payments' && (
+          {tab === 'payments' && hasPermission('manage_payments') && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
               <form
                 onSubmit={handleRecordPayment}
@@ -1219,18 +1313,22 @@ export const AdminDashboard: React.FC = () => {
           )}
 
           {/* Accounts & Direct Staff Creation Tab */}
-          {tab === 'accounts' && (
+          {tab === 'accounts' &&
+            (isSuperAdmin ||
+              hasPermission('manage_accounts') ||
+              hasPermission('manage_teachers') ||
+              hasPermission('manage_students')) && (
             <div className="space-y-6">
-              {/* 2. Add Manager & 3. Add Teacher Forms */}
+              {/* 2. Add Admin (Super Admin Only) & 3. Add Teacher Forms */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Add Admin / Manager Form */}
+                {/* Add Admin Form — Super Admin Only */}
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
                     setActionError('');
                     setActionNotice('');
-                    if (!canCreateAdmin) {
-                      setActionError('إنشاء حساب مدير جديد متاح للمدير العام أو لمن فُوّض بذلك.');
+                    if (!isSuperAdmin) {
+                      setActionError('إنشاء حساب مدير جديد متاح حصرياً للمدير العام (Super Admin).');
                       return;
                     }
                     if (newAdminName.trim().length < 2) {
@@ -1258,18 +1356,22 @@ export const AdminDashboard: React.FC = () => {
                       const targetRole: 'admin' = 'admin';
                       const res = await createManagedAccount({
                         fullName: newAdminName.trim(),
+                        username: newAdminUsername.trim().toLowerCase() || undefined,
                         email: newAdminEmail.trim().toLowerCase(),
                         password: newAdminPassword,
                         confirmPassword: newAdminConfirmPassword,
                         role: targetRole,
+                        permissions: newAdminPermissions,
                         provisioningMode: 'direct_password',
                       });
                       setNewAdminName('');
+                      setNewAdminUsername('');
                       setNewAdminEmail('');
                       setNewAdminPassword('');
                       setNewAdminConfirmPassword('');
+                      setNewAdminPermissions(DEFAULT_ADMIN_PERMISSIONS);
                       setActionNotice(
-                        `تم إنشاء حساب المدير (${res.account.displayName} — ${res.account.email}) وتعيين الصلاحيات من الخادم بنجاح.`
+                        `تم إنشاء حساب المدير (${res.account.name} — ${res.account.email}) وتعيين الصلاحيات من الخادم بنجاح.`
                       );
                       await loadFullAccounts();
                     } catch (err) {
@@ -1292,13 +1394,13 @@ export const AdminDashboard: React.FC = () => {
                     </span>
                   </div>
 
-                  {!canCreateAdmin ? (
+                  {!isSuperAdmin ? (
                     <p className="text-xs text-[#4B5851] leading-6">
-                      إنشاء حسابات المديرين الجدد مقتصر على المدير العام أو المدير المفوّض صراحةً.
+                      إنشاء وتفويض حسابات المديرين الجدد مقتصر حصرياً على المدير العام للنظام (Super Admin).
                     </p>
                   ) : (
                     <>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label className="block text-xs font-medium text-[#18201C] mb-1">
                             الاسم *
@@ -1310,6 +1412,19 @@ export const AdminDashboard: React.FC = () => {
                             onChange={(e) => setNewAdminName(e.target.value)}
                             placeholder="اسم المدير الكامل"
                             className="w-full px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[#18201C] mb-1">
+                            اسم المستخدم (اختياري)
+                          </label>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={newAdminUsername}
+                            onChange={(e) => setNewAdminUsername(e.target.value)}
+                            placeholder="admin.user"
+                            className="w-full px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
                           />
                         </div>
                         <div>
@@ -1373,6 +1488,36 @@ export const AdminDashboard: React.FC = () => {
                           />
                         </div>
                       </div>
+                      <div className="space-y-1.5">
+                        <span className="block text-xs font-bold text-[#0D4A38]">
+                          الصلاحيات الممنوحة:
+                        </span>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {ADMIN_PERMISSION_LIST.map((perm) => {
+                            const checked = newAdminPermissions.includes(perm.key);
+                            return (
+                              <label
+                                key={perm.key}
+                                className="flex items-center gap-2 px-2.5 py-1.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-xs cursor-pointer"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    setNewAdminPermissions((prev) =>
+                                      e.target.checked
+                                        ? Array.from(new Set([...prev, perm.key]))
+                                        : prev.filter((item) => item !== perm.key)
+                                    )
+                                  }
+                                  className="accent-[#0D4A38]"
+                                />
+                                <span>{perm.label}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
                       <button
                         type="submit"
                         disabled={creatingAdmin}
@@ -1385,6 +1530,7 @@ export const AdminDashboard: React.FC = () => {
                 </form>
 
                 {/* Add Teacher Form */}
+                {canManageTeachersStaff ? (
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
@@ -1428,7 +1574,7 @@ export const AdminDashboard: React.FC = () => {
                       setNewTeacherPassword('');
                       setNewTeacherConfirmPassword('');
                       setActionNotice(
-                        `تم إنشاء وتفعيل حساب المعلم (${res.account.displayName} — ${res.account.email}) بنجاح.`
+                        `تم إنشاء وتفعيل حساب المعلم (${res.account.name} — ${res.account.email}) بنجاح.`
                       );
                       await loadFullAccounts();
                     } catch (err) {
@@ -1577,6 +1723,11 @@ export const AdminDashboard: React.FC = () => {
                     {creatingTeacher ? 'جاري إنشاء المعلم...' : 'إنشاء حساب المعلم'}
                   </button>
                 </form>
+                ) : (
+                  <div className="bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 flex items-center text-xs text-[#4B5851] leading-6">
+                    إنشاء حسابات المعلمين متاح للمدير العام أو لمن لديه صلاحية إدارة المعلمين أو الحسابات.
+                  </div>
+                )}
               </div>
 
               {/* 1. Full Users Management Table */}
@@ -1600,14 +1751,16 @@ export const AdminDashboard: React.FC = () => {
                       <RefreshCw className={`w-3.5 h-3.5 ${loadingAccounts ? 'animate-spin' : ''}`} />
                       <span>تحديث</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={openAdminAccountModal}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs font-semibold rounded-lg hover:bg-[#083628] cursor-pointer"
-                    >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      <span>الدعوات والإعدادات المتقدمة (F8)</span>
-                    </button>
+                    {canOpenAccountModal && (
+                      <button
+                        type="button"
+                        onClick={openAdminAccountModal}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs font-semibold rounded-lg hover:bg-[#083628] cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>الدعوات والإعدادات المتقدمة (F8)</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1687,7 +1840,7 @@ export const AdminDashboard: React.FC = () => {
                       const isTargetSuperAdmin = Boolean(u.isSuperAdmin || u.role === 'super_admin');
                       const targetProtected =
                         Boolean(isTargetSuperAdmin && !isSuperAdmin) ||
-                        Boolean(u.role === 'admin' && !canCreateAdmin);
+                        Boolean(u.role === 'admin' && !isSuperAdmin);
                       const isEditing = editingUid === u.uid;
                       const isResettingPw = resetPwUid === u.uid;
                       const isConfirmDel = confirmDeleteUid === u.uid;
@@ -1697,7 +1850,12 @@ export const AdminDashboard: React.FC = () => {
                           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                             <div className="space-y-1">
                               <div className="flex flex-wrap items-center gap-2">
-                                <p className="font-semibold text-[#18201C]">{u.displayName}</p>
+                                <p className="font-semibold text-[#18201C]">{u.name}</p>
+                                {u.username && (
+                                  <span dir="ltr" className="text-[11px] font-mono text-[#0D4A38]">
+                                    @{u.username}
+                                  </span>
+                                )}
                                 <span
                                   className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
                                     u.role === 'super_admin'
@@ -1717,6 +1875,11 @@ export const AdminDashboard: React.FC = () => {
                                     ? 'معلم'
                                     : 'طالب'}
                                 </span>
+                                {u.role === 'admin' && (
+                                  <span className="text-[11px] px-2 py-0.5 rounded bg-[#EEF5F1] text-[#0D4A38]">
+                                    {u.permissions?.length || 0} صلاحية
+                                  </span>
+                                )}
                                 <span
                                   className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
                                     u.accountStatus === 'approved'
@@ -1759,7 +1922,7 @@ export const AdminDashboard: React.FC = () => {
                                       } else {
                                         await updateUserAccountStatus(u.uid, 'approved');
                                       }
-                                      setActionNotice(`تم تفعيل حساب ${u.displayName}.`);
+                                      setActionNotice(`تم تفعيل حساب ${u.name}.`);
                                     } catch (err) {
                                       setActionError(
                                         err instanceof Error ? err.message : 'تعذر تفعيل الحساب.'
@@ -1791,7 +1954,7 @@ export const AdminDashboard: React.FC = () => {
                                       } else {
                                         await updateUserAccountStatus(u.uid, 'suspended');
                                       }
-                                      setActionNotice(`تم إيقاف حساب ${u.displayName}.`);
+                                      setActionNotice(`تم إيقاف حساب ${u.name}.`);
                                     } catch (err) {
                                       setActionError(
                                         err instanceof Error ? err.message : 'تعذر إيقاف الحساب.'
@@ -1819,10 +1982,11 @@ export const AdminDashboard: React.FC = () => {
                                         setEditingUid(u.uid);
                                         setResetPwUid(null);
                                         setConfirmDeleteUid(null);
-                                        setEditDisplayName(u.displayName);
+                                        setEditName(u.name);
                                         setEditEmail(u.email);
                                         setEditPhone(u.phone);
                                         setEditRole(u.role);
+                                        setEditPermissions(Array.isArray(u.permissions) ? u.permissions : []);
                                       }
                                     }}
                                     className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E2D9C5] text-[#18201C] text-xs rounded-lg hover:bg-[#FAF7F0] cursor-pointer"
@@ -1858,7 +2022,7 @@ export const AdminDashboard: React.FC = () => {
                                           const link = await generateManagedAccountSetupLink(u.uid);
                                           setSetupLinkGenerated(link);
                                           setActionNotice(
-                                            `تم إنشاء رابط إعادة تعيين كلمة المرور لـ ${u.displayName}.`
+                                            `تم إنشاء رابط إعادة تعيين كلمة المرور لـ ${u.name}.`
                                           );
                                         } catch (err) {
                                           setActionError(
@@ -1903,16 +2067,21 @@ export const AdminDashboard: React.FC = () => {
                                 setBusyUid(u.uid);
                                 try {
                                   const upd = await updateManagedAccount(u.uid, {
-                                    fullName: editDisplayName.trim(),
+                                    name: editName.trim(),
+                                    fullName: editName.trim(),
                                     email: editEmail.trim() ? editEmail.trim().toLowerCase() : undefined,
                                     phone: editPhone.trim() || undefined,
                                     role: !isSelf && !isTargetSuperAdmin ? editRole : undefined,
+                                    permissions:
+                                      isSuperAdmin && !isTargetSuperAdmin && editRole === 'admin'
+                                        ? editPermissions
+                                        : undefined,
                                   });
                                   setManagedAccounts((prev) =>
                                     prev.map((item) => (item.uid === u.uid ? upd : item))
                                   );
                                   setEditingUid(null);
-                                  setActionNotice(`تم حفظ تعديلات ${upd.displayName}.`);
+                                  setActionNotice(`تم حفظ تعديلات ${upd.name}.`);
                                 } catch (err) {
                                   setActionError(
                                     err instanceof Error ? err.message : 'تعذر حفظ التعديلات.'
@@ -1921,54 +2090,83 @@ export const AdminDashboard: React.FC = () => {
                                   setBusyUid(null);
                                 }
                               }}
-                              className="p-4 bg-[#FAF7F0] border border-[#E2D9C5] rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
+                              className="p-4 bg-[#FAF7F0] border border-[#E2D9C5] rounded-xl space-y-3"
                             >
-                              <input
-                                type="text"
-                                required
-                                value={editDisplayName}
-                                onChange={(e) => setEditDisplayName(e.target.value)}
-                                placeholder="الاسم الكامل"
-                                className="px-3 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs"
-                              />
-                              <input
-                                type="email"
-                                dir="ltr"
-                                value={editEmail}
-                                onChange={(e) => setEditEmail(e.target.value)}
-                                placeholder="البريد الإلكتروني"
-                                className="px-3 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs text-left"
-                              />
-                              <input
-                                type="text"
-                                dir="ltr"
-                                value={editPhone}
-                                onChange={(e) => setEditPhone(e.target.value)}
-                                placeholder="الهاتف"
-                                className="px-3 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs text-left"
-                              />
-                              <div className="flex items-center gap-2">
-                                {!isSelf && !isTargetSuperAdmin && (
-                                  <select
-                                    value={editRole}
-                                    onChange={(e) => setEditRole(e.target.value as UserRole)}
-                                    className="flex-1 px-2.5 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs"
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                                <input
+                                  type="text"
+                                  required
+                                  value={editName}
+                                  onChange={(e) => setEditName(e.target.value)}
+                                  placeholder="الاسم الكامل"
+                                  className="px-3 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs"
+                                />
+                                <input
+                                  type="email"
+                                  dir="ltr"
+                                  value={editEmail}
+                                  onChange={(e) => setEditEmail(e.target.value)}
+                                  placeholder="البريد الإلكتروني"
+                                  className="px-3 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs text-left"
+                                />
+                                <input
+                                  type="text"
+                                  dir="ltr"
+                                  value={editPhone}
+                                  onChange={(e) => setEditPhone(e.target.value)}
+                                  placeholder="الهاتف"
+                                  className="px-3 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs text-left"
+                                />
+                                <div className="flex items-center gap-2">
+                                  {!isSelf && !isTargetSuperAdmin && (
+                                    <select
+                                      value={editRole}
+                                      onChange={(e) => setEditRole(e.target.value as UserRole)}
+                                      className="flex-1 px-2.5 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs"
+                                    >
+                                      <option value="student">طالب</option>
+                                      <option value="teacher">معلم</option>
+                                      {(isSuperAdmin || u.role === 'admin') && (
+                                        <option value="admin">مدير</option>
+                                      )}
+                                    </select>
+                                  )}
+                                  <button
+                                    type="submit"
+                                    disabled={isBusy}
+                                    className="px-3.5 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs font-semibold rounded-lg cursor-pointer"
                                   >
-                                    <option value="student">طالب</option>
-                                    <option value="teacher">معلم</option>
-                                    {(canCreateAdmin || u.role === 'admin') && (
-                                      <option value="admin">مدير</option>
-                                    )}
-                                  </select>
-                                )}
-                                <button
-                                  type="submit"
-                                  disabled={isBusy}
-                                  className="px-3.5 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs font-semibold rounded-lg cursor-pointer"
-                                >
-                                  حفظ
-                                </button>
+                                    حفظ
+                                  </button>
+                                </div>
                               </div>
+                              {isSuperAdmin && !isTargetSuperAdmin && editRole === 'admin' && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 pt-1">
+                                  {ADMIN_PERMISSION_LIST.map((perm) => {
+                                    const checked = editPermissions.includes(perm.key);
+                                    return (
+                                      <label
+                                        key={perm.key}
+                                        className="flex items-center gap-2 px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs cursor-pointer"
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={(e) =>
+                                            setEditPermissions((prev) =>
+                                              e.target.checked
+                                                ? Array.from(new Set([...prev, perm.key]))
+                                                : prev.filter((item) => item !== perm.key)
+                                            )
+                                          }
+                                          className="accent-[#0D4A38]"
+                                        />
+                                        <span>{perm.label}</span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </form>
                           )}
 
@@ -1999,7 +2197,7 @@ export const AdminDashboard: React.FC = () => {
                                     resetPwConfirm
                                   );
                                   setResetPwUid(null);
-                                  setActionNotice(`تم تحديث كلمة مرور ${u.displayName} بنجاح.`);
+                                  setActionNotice(`تم تحديث كلمة مرور ${u.name} بنجاح.`);
                                 } catch (err) {
                                   setActionError(
                                     err instanceof Error
@@ -2047,7 +2245,7 @@ export const AdminDashboard: React.FC = () => {
                               <div className="flex items-center gap-2 text-xs text-[#8A2424]">
                                 <AlertTriangle className="w-4 h-4 shrink-0" />
                                 <span>
-                                  تأكيد حذف حساب <strong>{u.displayName}</strong> وتنظيف صلاحياته المرتبطة؟
+                                  تأكيد حذف حساب <strong>{u.name}</strong> وتنظيف صلاحياته المرتبطة؟
                                 </span>
                               </div>
                               <div className="flex items-center gap-2">
@@ -2070,7 +2268,7 @@ export const AdminDashboard: React.FC = () => {
                                         prev.filter((item) => item.uid !== u.uid)
                                       );
                                       setConfirmDeleteUid(null);
-                                      setActionNotice(`تم حذف حساب ${u.displayName} بنجاح.`);
+                                      setActionNotice(`تم حذف حساب ${u.name} بنجاح.`);
                                     } catch (err) {
                                       setActionError(
                                         err instanceof Error ? err.message : 'تعذر حذف الحساب.'
@@ -2093,46 +2291,48 @@ export const AdminDashboard: React.FC = () => {
                 )}
               </div>
 
-              <div className="bg-[#F3EDE0] border border-[#E2D9C5] rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="space-y-1 max-w-2xl">
-                  <h3 className="font-display text-xl font-bold text-[#0D4A38]">
-                    تنظيف السجلات التجريبية القديمة من قاعدة البيانات
-                  </h3>
-                  <p className="text-xs text-[#4B5851] leading-6">
-                    يفحص هذا الإجراء مجموعات البيانات ويزيل فقط الوثائق الموسومة سابقاً كسجلات تجريبية قديمة دون المساس بأي حسابات أو بيانات حقيقية.
-                  </p>
+              {canManageSettings && (
+                <div className="bg-[#F3EDE0] border border-[#E2D9C5] rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1 max-w-2xl">
+                    <h3 className="font-display text-xl font-bold text-[#0D4A38]">
+                      تنظيف السجلات التجريبية القديمة من قاعدة البيانات
+                    </h3>
+                    <p className="text-xs text-[#4B5851] leading-6">
+                      يفحص هذا الإجراء مجموعات البيانات ويزيل فقط الوثائق الموسومة سابقاً كسجلات تجريبية قديمة دون المساس بأي حسابات أو بيانات حقيقية.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={cleaningDemo}
+                    onClick={async () => {
+                      setActionError('');
+                      setCleaningDemo(true);
+                      try {
+                        const res = await cleanupLegacyDemoRecords();
+                        setActionNotice(
+                          res.deletedCount > 0
+                            ? `تمت إزالة ${res.deletedCount} سجل تجريبي قديم دون المساس بالبيانات الحقيقية.`
+                            : 'لا توجد أي سجلات تجريبية قديمة في قاعدة البيانات؛ المنصة نظيفة بالكامل.'
+                        );
+                      } catch (err) {
+                        setActionError(
+                          err instanceof Error ? err.message : 'تعذر تنفيذ تنظيف السجلات القديمة.'
+                        );
+                      } finally {
+                        setCleaningDemo(false);
+                      }
+                    }}
+                    className="px-4 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-xs font-semibold rounded-lg hover:bg-[#083628] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {cleaningDemo ? 'جاري الفحص والتنظيف...' : 'تنظيف السجلات التجريبية القديمة'}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={cleaningDemo}
-                  onClick={async () => {
-                    setActionError('');
-                    setCleaningDemo(true);
-                    try {
-                      const res = await cleanupLegacyDemoRecords();
-                      setActionNotice(
-                        res.deletedCount > 0
-                          ? `تمت إزالة ${res.deletedCount} سجل تجريبي قديم دون المساس بالبيانات الحقيقية.`
-                          : 'لا توجد أي سجلات تجريبية قديمة في قاعدة البيانات؛ المنصة نظيفة بالكامل.'
-                      );
-                    } catch (err) {
-                      setActionError(
-                        err instanceof Error ? err.message : 'تعذر تنفيذ تنظيف السجلات القديمة.'
-                      );
-                    } finally {
-                      setCleaningDemo(false);
-                    }
-                  }}
-                  className="px-4 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-xs font-semibold rounded-lg hover:bg-[#083628] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {cleaningDemo ? 'جاري الفحص والتنظيف...' : 'تنظيف السجلات التجريبية القديمة'}
-                </button>
-              </div>
+              )}
             </div>
           )}
 
           {/* 4. Students Management Tab */}
-          {tab === 'students' && (
+          {tab === 'students' && hasPermission('manage_students') && (
             <div className="bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1">
@@ -2188,7 +2388,7 @@ export const AdminDashboard: React.FC = () => {
                         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                           <div className="space-y-1.5">
                             <div className="flex flex-wrap items-center gap-2">
-                              <p className="font-bold text-[#18201C]">{stu.displayName}</p>
+                              <p className="font-bold text-[#18201C]">{stu.name}</p>
                               <span
                                 className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
                                   stu.accountStatus === 'approved'
@@ -2258,7 +2458,7 @@ export const AdminDashboard: React.FC = () => {
                                     } else {
                                       await updateUserAccountStatus(stu.uid, 'approved');
                                     }
-                                    setActionNotice(`تم تفعيل حساب الطالب ${stu.displayName}.`);
+                                    setActionNotice(`تم تفعيل حساب الطالب ${stu.name}.`);
                                   } catch (err) {
                                     setActionError(
                                       err instanceof Error ? err.message : 'تعذر تفعيل الطالب.'
@@ -2290,7 +2490,7 @@ export const AdminDashboard: React.FC = () => {
                                     } else {
                                       await updateUserAccountStatus(stu.uid, 'suspended');
                                     }
-                                    setActionNotice(`تم إيقاف حساب الطالب ${stu.displayName}.`);
+                                    setActionNotice(`تم إيقاف حساب الطالب ${stu.name}.`);
                                   } catch (err) {
                                     setActionError(
                                       err instanceof Error ? err.message : 'تعذر إيقاف الطالب.'
@@ -2318,10 +2518,11 @@ export const AdminDashboard: React.FC = () => {
                                       setEditingUid(null);
                                     } else {
                                       setEditingUid(stu.uid);
-                                      setEditDisplayName(stu.displayName);
+                                      setEditName(stu.name);
                                       setEditEmail(stu.email);
                                       setEditPhone(stu.phone);
                                       setEditRole('student');
+                                      setEditPermissions([]);
                                     }
                                   }}
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E2D9C5] text-[#18201C] text-xs rounded-lg hover:bg-[#FAF7F0] cursor-pointer"
@@ -2362,7 +2563,7 @@ export const AdminDashboard: React.FC = () => {
                               </>
                             )}
 
-                            {stuEnrollments.length > 0 && (
+                            {stuEnrollments.length > 0 && hasPermission('manage_enrollments') && (
                               <button
                                 type="button"
                                 onClick={() => setTab('enrollments')}
@@ -2382,7 +2583,8 @@ export const AdminDashboard: React.FC = () => {
                               setBusyUid(stu.uid);
                               try {
                                 const upd = await updateManagedAccount(stu.uid, {
-                                  fullName: editDisplayName.trim(),
+                                  name: editName.trim(),
+                                  fullName: editName.trim(),
                                   email: editEmail.trim() ? editEmail.trim().toLowerCase() : undefined,
                                   phone: editPhone.trim() || undefined,
                                 });
@@ -2390,7 +2592,7 @@ export const AdminDashboard: React.FC = () => {
                                   prev.map((item) => (item.uid === stu.uid ? upd : item))
                                 );
                                 setEditingUid(null);
-                                setActionNotice(`تم حفظ بيانات الطالب ${upd.displayName}.`);
+                                setActionNotice(`تم حفظ بيانات الطالب ${upd.name}.`);
                               } catch (err) {
                                 setActionError(
                                   err instanceof Error ? err.message : 'تعذر تعديل بيانات الطالب.'
@@ -2404,8 +2606,8 @@ export const AdminDashboard: React.FC = () => {
                             <input
                               type="text"
                               required
-                              value={editDisplayName}
-                              onChange={(e) => setEditDisplayName(e.target.value)}
+                              value={editName}
+                              onChange={(e) => setEditName(e.target.value)}
                               placeholder="اسم الطالب"
                               className="px-3 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs"
                             />
@@ -2462,7 +2664,7 @@ export const AdminDashboard: React.FC = () => {
                                   resetPwConfirm
                                 );
                                 setResetPwUid(null);
-                                setActionNotice(`تم تحديث كلمة مرور الطالب ${stu.displayName} بنجاح.`);
+                                setActionNotice(`تم تحديث كلمة مرور الطالب ${stu.name} بنجاح.`);
                               } catch (err) {
                                 setActionError(
                                   err instanceof Error ? err.message : 'تعذر تعيين كلمة المرور.'
@@ -2508,7 +2710,7 @@ export const AdminDashboard: React.FC = () => {
                             <div className="flex items-center gap-2 text-xs text-[#8A2424]">
                               <AlertTriangle className="w-4 h-4 shrink-0" />
                               <span>
-                                تأكيد حذف حساب الطالب <strong>{stu.displayName}</strong> وإلغاء صلاحيات دوراته المرتبطة؟
+                                تأكيد حذف حساب الطالب <strong>{stu.name}</strong> وإلغاء صلاحيات دوراته المرتبطة؟
                               </span>
                             </div>
                             <div className="flex items-center gap-2">
@@ -2531,7 +2733,7 @@ export const AdminDashboard: React.FC = () => {
                                       prev.filter((item) => item.uid !== stu.uid)
                                     );
                                     setConfirmDeleteUid(null);
-                                    setActionNotice(`تم حذف حساب الطالب ${stu.displayName} بنجاح.`);
+                                    setActionNotice(`تم حذف حساب الطالب ${stu.name} بنجاح.`);
                                   } catch (err) {
                                     setActionError(
                                       err instanceof Error ? err.message : 'تعذر حذف الطالب.'
@@ -2556,7 +2758,7 @@ export const AdminDashboard: React.FC = () => {
           )}
 
           {/* Courses & Protected Materials Tab */}
-          {tab === 'courses' && (
+          {tab === 'courses' && hasPermission('manage_courses') && (
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-end gap-3">
                 <button
@@ -2750,7 +2952,7 @@ export const AdminDashboard: React.FC = () => {
           )}
 
           {/* Audit Logs Tab */}
-          {tab === 'audit' && (
+          {tab === 'audit' && hasPermission('view_audit') && (
             <div className="bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 space-y-4">
               <div className="flex items-center gap-2">
                 <ClipboardList className="w-5 h-5 text-[#0D4A38]" />
@@ -2779,7 +2981,7 @@ export const AdminDashboard: React.FC = () => {
           )}
 
           {/* Inquiries Tab */}
-          {tab === 'inquiries' && (
+          {tab === 'inquiries' && hasPermission('manage_inquiries') && (
             <div className="bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 space-y-4">
               <div className="flex items-center gap-2">
                 <Mail className="w-5 h-5 text-[#0D4A38]" />

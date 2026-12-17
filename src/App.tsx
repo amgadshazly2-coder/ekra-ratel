@@ -55,11 +55,19 @@ const AppShell: React.FC = () => {
         return;
       }
 
-      // Strictly do nothing if visitor, student, teacher, unverified, or suspended
+      // Strictly do nothing if visitor, student, teacher, unverified, suspended, or pending password change
+      const hasAccountMgmtAccess = Boolean(
+        auth?.role === 'super_admin' ||
+          (auth?.role === 'admin' &&
+            (auth.permissions.includes('manage_accounts') ||
+              auth.permissions.includes('manage_teachers')))
+      );
       const isAuthorizedStaff = Boolean(
         firebaseUser?.emailVerified &&
-          (auth?.role === 'super_admin' || auth?.role === 'admin') &&
-          auth?.accountStatus === 'approved'
+          hasAccountMgmtAccess &&
+          auth?.active !== false &&
+          auth?.accountStatus === 'approved' &&
+          auth?.mustChangePassword !== true
       );
       if (!isAuthorizedStaff) {
         return;
@@ -79,6 +87,9 @@ const AppShell: React.FC = () => {
   }, [
     adminAccountModalOpen,
     auth?.accountStatus,
+    auth?.active,
+    auth?.mustChangePassword,
+    auth?.permissions,
     auth?.role,
     closeAdminAccountModal,
     firebaseUser?.emailVerified,

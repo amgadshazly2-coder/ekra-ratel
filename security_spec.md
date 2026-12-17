@@ -1,51 +1,24 @@
 # Security Specification — أكاديمية اقرأ ورتّل (Production)
 
-## 1. Data Invariants & RBAC Laws
-1. **Unified Login, Role Hierarchy & No Self-Assigned Privilege**:
-   - All users (`student`, `teacher`, `admin`, and single `super_admin`) authenticate exclusively through the single unified login interface on the homepage. Role is resolved strictly from verified Firebase Custom Claims and trusted Firestore records—never from email text/domain, form fields, URL parameters, or `localStorage`.
-   - `/admins/{adminId}` (Super Admin registry) is writable only by a verified Super Admin (`(request.auth.token.role == 'super_admin' || request.auth.token.super_admin == true || request.auth.token.superAdmin == true) && exists(/admins/{uid})`) or the CLI bootstrap (`scripts/bootstrap-admin.ts`). Ordinary `admin` accounts cannot create, modify, suspend, or delete Super Admin accounts and can never assign `super_admin` privileges.
-   - Public registration in `/users/{uid}` MUST set `role == 'student'` and `accountStatus == 'pending'`. Public registration of `teacher`, `admin`, or `super_admin` is strictly prohibited.
-   - Only Super Admins or explicitly authorized admins (`canManageAdmins == true`) may create or invite ordinary `admin` accounts; ordinary admins may create/invite `teacher` accounts and manage students, courses, groups, enrollments, schedules, attendance, and authorized payment records.
-2. **Direct Provisioning & Single-Use Expiring Invitations**:
-   - Direct creation of `teacher` / ordinary `admin` accounts runs exclusively on the trusted backend (`firebase-admin`) and supports secure Firebase password setup links (`generatePasswordResetLink`).
-   - `/accountInvitations/{inviteId}` stores only SHA-256 hashes of cryptographically random single-use tokens (`tokenHash`), target `email`, `role` (`teacher` or `admin`), `expiresAt`, and `status` (`pending | accepted | revoked | expired`). Direct client writes are denied (`allow write: if false`). Acceptance runs atomically in a server transaction after verifying the caller's verified email matches the invited email.
-3. **Enrollment & Per-Course Subscription Isolation**:
-   - Creating `/enrollments/{id}` enforces `status == 'pending_review'`, `paymentStatus == 'unpaid'`, `lessonsCompleted == 0`, `assignedTeacherId == ''`, `accessActive == false`, no pre-set `subscriptionStartAt`/`subscriptionExpiresAt`, and exact course quotas (`10` for `noor-albayan` and `tuhfat-alatfal`, `8` for monthly `tajweed-correction`), and rejects any suspended user.
-   - Authoritative per-course access is tracked in `/courseAccess/{studentId}__{courseId}` (writable by Admins/Super Admin; teachers may only decrement `remainingLessons` by `1` during lesson completion for their assigned active student, transitioning `status` to `'expired'` only when `remainingLessons` reaches `0`).
-   - Subscribing to one course (e.g. `noor-albayan`) NEVER unlocks another course (`tuhfat-alatfal` or `tajweed-correction`).
-   - Protected `/courses/{courseId}/materials/{materialId}` documents require `isManagerOrAdmin()`, `isApprovedTeacherForCourse(uid, courseId)`, or `hasActiveCourseAccess(uid, courseId)`.
-4. **PII Isolation & Atomic Batch Registration**:
-   - Emails, phones, and learning levels inside `/users/{uid}/private/{infoId}` are readable only by the owner or an authorized Admin/Super Admin (with Super Admin private info restricted from ordinary admins).
-   - Creating `/users/{uid}` and `/users/{uid}/private/info` in the same atomic `writeBatch` uses `existsAfter(/users/$(userId))`.
-5. **Immutable Audit Trail, Notifications & Manual Payments**:
-   - `/auditLogs/{id}` and `/payments/{id}` can only be created by verified Admins/Super Admins (or trusted backend Admin SDK) and can never be updated or deleted. No online payment gateway exists.
-   - `/notifications/{id}` enforces recipient isolation (`isManagerOrAdmin()` for admin alerts; `recipientUid == request.auth.uid` for personal alerts), and non-admins can only create admin-bound notifications for their own `enrollment_request` verified via `existsAfter()`.
-6. **Lesson Terminal Lock & Video Room Security**:
-   - Pending or suspended users cannot read `/lessons/{id}` or join `/lessons/{id}/participants/*`.
-   - Students can only join `/lessons/{id}/participants/*` when `hasActiveCourseAccess(uid, courseId)` holds.
-   - Once a lesson reaches `status == 'completed'`, teachers cannot alter it; only an Admin/Super Admin can override.
-7. **Server-Side Verification (`POST /api/agora/token` & `/api/agora/usage`)**:
-   - Verifies Firebase ID token (`email_verified == true`) and Custom Claims / `/admins/{uid}`, checks `/users/{uid}.accountStatus == 'approved'`, checks teacher approval (`/teacherApplications/{uid}.status == 'approved'`), checks student's `/enrollments/{enrollmentId}` and `/courseAccess/{uid}__{courseId}`, enforces `monthlyLimitMinutes <= 10000`, and keeps `AGORA_APP_CERTIFICATE` strictly server-side.
-8. **Strict Timestamps**:
-   - All `createdAt` / `updatedAt` / `startedAt` / `endedAt` / `reviewedAt` fields must equal `request.time` on client writes.
-9. **Private Quran Memorization & Bookmarks**:
-   - General 114-Surah Quran reading is public. Memorization progress, reading state, bookmarks, and revision logs under `/users/{uid}` are strictly readable and writable only by the owner (`request.auth.uid == uid`) or an Admin/Super Admin.
-10. **Zero Demo / Test Artifacts**:
-    - No demo accounts, demo bypasses, or hardcoded credentials exist in production rules, backend, or frontend.
-
-## 2. Adversarial Payloads Matrix (Must All Return PERMISSION_DENIED)
-1. **Privilege Escalation on Public Signup**: `POST /users/{uid}` with `{ role: "teacher" | "admin" | "super_admin", accountStatus: "approved" }` -> Rejected.
-2. **Student Self-Approval Bypass**: `POST /users/{uid}` with `{ role: "student", accountStatus: "approved" }` or `PATCH /users/{uid}` setting `accountStatus: "approved"` -> Rejected.
-3. **Self-Creation of Admin Marker**: `POST /admins/{uid}` by student, teacher, or ordinary admin -> Rejected.
-4. **Ordinary Admin Escalation / Privileged Account Tampering**: Ordinary admin attempting to assign `super_admin`, create an admin without `canManageAdmins`, or modify/delete a Super Admin -> Rejected (`403`).
-5. **Invitation Replay / Expired / Wrong-Email Acceptance**: Reusing a consumed invitation token, using an expired token, or accepting with an unverified or mismatched email -> Rejected (`400`/`403`/`409`/`410`).
-6. **Student Self-Assignment & Free Quota Bypass**: `POST /enrollments/{id}` with `paymentStatus: "paid_manual"` or `remainingLessons: 99`, or `POST /courseAccess/{uid}__{courseId}` by non-admin/non-super_admin -> Rejected.
-7. **Cross-Course Content Access**: Student with active `noor-albayan` subscription attempting `GET /courses/tuhfat-alatfal/materials/*` -> Rejected.
-8. **Expired / Suspended Subscription Access**: Student whose `courseAccess` has `expiresAt <= request.time` or `status == 'suspended'` or `remainingLessons == 0` reading `/courses/{courseId}/materials/*` or joining `/lessons/{id}/participants/{uid}` -> Rejected.
-9. **Pending Student Blocked from Classroom & Materials**: Student with `users/{uid}.accountStatus == 'pending'` attempting to read `/lessons` or `/courses/{courseId}/materials/*` -> Rejected.
-10. **Ghost Field Injection (Shadow Update)**: `PATCH /users/{uid}` with `{ displayName: "Ali", isAdmin: true }` or `{ canManageAdmins: true }` -> Rejected.
-11. **Unverified User / Claim Spoofing**: `email_verified == false` or forged notification/enrollment -> Rejected.
-12. **Cross-User PII & Quran Data Read**: Student A calling `GET /users/{studentB}/private/info` or `/users/{studentB}/quranBookmarks/*` -> Rejected.
-13. **Post-Completion Grade Tampering**: Teacher updating `/lessons/{id}` when `existing().status == 'completed'` -> Rejected.
-14. **Agora Free-Tier Quota Bypass**: Non-admin user raising `monthlyLimitMinutes > 10000` or lowering `usedMinutes` in `/agoraUsage/{monthKey}` -> Rejected.
-
+## 1. Data Invariants & 4-Role Granular RBAC Laws
+1. **Canonical `/users/{uid}` Schema & Zero Passwords in Firestore**:
+   - Every account document in `/users/{uid}` is keyed by the real Firebase Auth `uid` and stores `{ uid, name, username?, email, role, active, mustChangePassword, permissions, accountStatus, createdAt, updatedAt }`.
+   - Passwords are NEVER stored in Firestore. Initial and temporary passwords are handled solely in Firebase Authentication.
+   - Server-only SHA-256 uniqueness indexes `/usernames/{sha256}` and `/userEmails/{sha256}` deny all client reads and writes (`allow read, write: if false;`), preventing duplicate usernames or emails via atomic Admin SDK transactions.
+2. **Independent Server-Only First Super Admin Initialization**:
+   - Public web forms and homepage loads NEVER trigger Super Admin creation.
+   - `/secret-admin-setup` is permanently retired (GET status returns `{ retired: true }`; `POST /api/secret-admin-setup` returns `410 GONE`).
+   - The first `super_admin` (`Amgad Shazly`, `amgadshazly1@gmail.com`, `amgadshazly1`) is provisioned once via `scripts/init-super-admin.ts` (`npm run init:super-admin`) or `POST /api/internal/init-super-admin` guarded by `SYSTEM_INIT_SECRET` (`crypto.timingSafeEqual`). Initial password comes strictly from `process.env.SUPER_ADMIN_INITIAL_PASSWORD` and `mustChangePassword` starts `true`, sealed atomically in `/systemState/superAdminInit`.
+3. **Mandatory First-Login Password Change & Unified Login**:
+   - All roles sign in exclusively through `#unified-login-card` (`email + password`, `username + password` via `POST /api/auth/login`, or Google Sign-In).
+   - Accounts with `active: false` or `accountStatus: 'suspended'` are denied access on both `/api/auth/login` and client route gates.
+   - Accounts with `mustChangePassword: true` are blocked by `ProtectedRouteGate` until they complete `POST /api/auth/complete-password-change`, which verifies their current password, updates Firebase Auth password, clears `mustChangePassword` in custom claims and Firestore, and revokes old refresh tokens.
+4. **Strict 4-Role Hierarchy & Granular Admin Permissions**:
+   - **Public Registration**: `/users/{uid}` client creation strictly requires `role == 'student'`, `active == true`, `mustChangePassword == false`, `permissions == []`, and `accountStatus == 'pending'`.
+   - **Super Admin Exclusivity**: Only a verified `super_admin` (`token.role == 'super_admin'` AND active `/users/{uid}.role == 'super_admin'`) may create, edit, suspend, reset password, invite, or delete `admin` accounts or assign granular permissions (`manage_students`, `manage_teachers`, `manage_courses`, `manage_enrollments`, `manage_payments`, `manage_schedule`, `manage_inquiries`, `manage_accounts`, `view_audit`, `manage_settings`).
+   - **Ordinary Admin**: Restricted strictly to sections and server endpoints authorized by their `permissions` array; cannot modify `admin` or `super_admin` accounts (`403 SUPER_ADMIN_ONLY` / `SUPER_ADMIN_PROTECTED`).
+   - **Teacher & Student Isolation**: Teachers only access assigned enrollments, students, and courses; students only access their own data and active, non-expired `courseAccess` materials.
+5. **Single-Use Invitations, Enrollments, Video Rooms & Audit Trail**:
+   - `/accountInvitations/{inviteId}` stores only SHA-256 `tokenHash` (`allow write: if false`). Acceptance runs atomically via `/api/invitations/accept`.
+   - `/auditLogs/{id}` and `/payments/{id}` are append-only (`allow update, delete: if false`).
+   - `/api/agora/token` verifies Firebase ID token, active status, teacher approval or active per-course subscription, and enforces the 10,000-minute monthly cap.

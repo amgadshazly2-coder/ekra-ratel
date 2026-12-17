@@ -10,7 +10,10 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "bootstrap:admin": "tsx scripts/bootstrap-admin.ts"
+    "backup:auth": "tsx scripts/backup-and-cleanup-auth.ts",
+    "cleanup:legacy-auth": "tsx scripts/backup-and-cleanup-auth.ts --clean",
+    "init:super-admin": "tsx scripts/init-super-admin.ts",
+    "test:rules": "tsx firestore.rules.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

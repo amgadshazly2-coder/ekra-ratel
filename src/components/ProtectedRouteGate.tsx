@@ -1,5 +1,15 @@
 import React, { useState } from 'react';
-import { Lock, MailCheck, RefreshCw, ShieldAlert } from 'lucide-react';
+import {
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  LogOut,
+  MailCheck,
+  RefreshCw,
+  ShieldAlert,
+} from 'lucide-react';
 import { useAcademy } from '../context/AcademyContext';
 import { UserRole } from '../types/academy';
 import { getFriendlyErrorMessage } from '../lib/firebase';
@@ -22,10 +32,21 @@ export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
     signInWithGoogle,
     resendVerificationEmail,
     refreshAuthUser,
+    completeMandatoryPasswordChange,
+    logout,
   } = useAcademy();
 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+
+  // Mandatory password change state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
+  const [pwError, setPwError] = useState('');
+  const [pwSuccess, setPwSuccess] = useState('');
+  const [changingPw, setChangingPw] = useState(false);
 
   if (!authReady) {
     return (
@@ -135,15 +156,174 @@ export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
     );
   }
 
-  if (auth.accountStatus === 'suspended') {
+  if (!auth.active || auth.accountStatus === 'suspended') {
     return (
       <div className="py-16 px-5">
         <div className="max-w-lg mx-auto bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-8 text-center space-y-4">
           <ShieldAlert className="w-10 h-10 text-[#8F2D2D] mx-auto" />
           <h1 className="font-display text-2xl font-bold text-[#18201C]">الحساب موقوف مؤقتاً</h1>
           <p className="text-sm text-[#4B5851] leading-7">
-            يرجى التواصل مع إدارة الأكاديمية عبر واتساب لمراجعة حالة حسابك.
+            تم تعطيل هذا الحساب من قِبل الإدارة. يرجى التواصل مع إدارة الأكاديمية لمراجعة حالة حسابك.
           </p>
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="inline-flex items-center gap-2 px-4 py-2 border border-[#E2D9C5] text-xs font-semibold text-[#8F2D2D] rounded-lg hover:bg-[#FAF7F0] cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>تسجيل الخروج</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (auth.mustChangePassword) {
+    const handleMandatoryChange = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setPwError('');
+      setPwSuccess('');
+
+      if (!currentPassword) {
+        setPwError('يرجى إدخال كلمة المرور الحالية / المؤقتة.');
+        return;
+      }
+      if (newPassword.length < 8 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+        setPwError('كلمة المرور الجديدة يجب أن لا تقل عن 8 أحرف وأن تحتوي على حروف وأرقام.');
+        return;
+      }
+      if (newPassword === currentPassword) {
+        setPwError('يجب اختيار كلمة مرور جديدة تختلف عن كلمة المرور المؤقتة.');
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        setPwError('كلمة المرور الجديدة وتأكيدها غير متطابقتين.');
+        return;
+      }
+
+      setChangingPw(true);
+      try {
+        await completeMandatoryPasswordChange(currentPassword, newPassword);
+        setPwSuccess('تم تحديث كلمة المرور وتفعيل الجلسة الدائمة بنجاح.');
+        setCurrentPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
+      } catch (err) {
+        setPwError(
+          err instanceof Error ? err.message : 'تعذر تحديث كلمة المرور. تأكد من صحة كلمة المرور الحالية.'
+        );
+      } finally {
+        setChangingPw(false);
+      }
+    };
+
+    return (
+      <div dir="rtl" className="py-12 sm:py-16 px-5">
+        <div className="max-w-lg mx-auto bg-[#FFFDF9] border border-[#B88E44] rounded-2xl p-6 sm:p-8 shadow-sm space-y-6">
+          <div className="space-y-2 border-b border-[#E2D9C5] pb-4">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#B88E44]">
+              <KeyRound className="w-4 h-4" />
+              <span>إجراء أمني إلزامي قبل الدخول للوحة التحكم</span>
+            </div>
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#18201C]">
+              تغيير كلمة المرور الإلزامي
+            </h1>
+            <p className="text-xs sm:text-sm text-[#4B5851] leading-6">
+              أهلاً بك يا <strong className="text-[#0D4A38]">{auth.name}</strong>. يتطلب حسابك تعيين كلمة مرور شخصية قوية ودائمة قبل استعراض بيانات المنصة.
+            </p>
+          </div>
+
+          {pwError && (
+            <div className="p-3.5 bg-[#FDF0F0] border border-[#8F2D2D] rounded-xl text-xs sm:text-sm text-[#8F2D2D] font-medium">
+              {pwError}
+            </div>
+          )}
+
+          {pwSuccess && (
+            <div className="p-3.5 bg-[#EEF5F1] border border-[#0D4A38]/40 rounded-xl flex items-center gap-2 text-xs sm:text-sm text-[#0D4A38] font-medium">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{pwSuccess}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleMandatoryChange} className="space-y-4">
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-medium text-[#18201C]">
+                  كلمة المرور الحالية / المؤقتة *
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowPasswords((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] text-[#0D4A38] cursor-pointer"
+                >
+                  {showPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  <span>{showPasswords ? 'إخفاء' : 'إظهار'}</span>
+                </button>
+              </div>
+              <input
+                type={showPasswords ? 'text' : 'password'}
+                required
+                dir="ltr"
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="أدخل كلمة المرور التي سجّلت الدخول بها"
+                className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left focus:outline-none focus:border-[#0D4A38]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#18201C] mb-1.5">
+                كلمة المرور الجديدة (8 أحرف تشمل حروفاً وأرقاماً) *
+              </label>
+              <input
+                type={showPasswords ? 'text' : 'password'}
+                required
+                minLength={8}
+                dir="ltr"
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="مثال: StrongPass2026"
+                className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left focus:outline-none focus:border-[#0D4A38]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#18201C] mb-1.5">
+                تأكيد كلمة المرور الجديدة *
+              </label>
+              <input
+                type={showPasswords ? 'text' : 'password'}
+                required
+                minLength={8}
+                dir="ltr"
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="أعد إدخال كلمة المرور الجديدة"
+                className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left focus:outline-none focus:border-[#0D4A38]"
+              />
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-3 pt-1">
+              <button
+                type="submit"
+                disabled={changingPw}
+                className="flex-1 py-3 px-4 bg-[#0D4A38] text-[#FAF7F0] text-sm font-semibold rounded-lg hover:bg-[#083628] disabled:opacity-60 cursor-pointer"
+              >
+                {changingPw ? 'جاري التحديث...' : 'حفظ كلمة المرور الجديدة والدخول'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="py-3 px-4 border border-[#E2D9C5] text-xs font-semibold text-[#8F2D2D] rounded-lg hover:bg-[#FAF7F0] cursor-pointer"
+              >
+                تسجيل الخروج
+              </button>
+            </div>
+          </form>
         </div>
       </div>
     );

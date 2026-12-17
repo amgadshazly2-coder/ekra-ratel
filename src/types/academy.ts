@@ -18,6 +18,75 @@ export type UserRole = 'student' | 'teacher' | 'admin' | 'super_admin';
 
 export type AccountStatus = 'pending' | 'approved' | 'suspended';
 
+export type AdminPermission =
+  | 'manage_students'
+  | 'manage_teachers'
+  | 'manage_courses'
+  | 'manage_enrollments'
+  | 'manage_payments'
+  | 'manage_schedule'
+  | 'manage_inquiries'
+  | 'manage_accounts'
+  | 'view_audit'
+  | 'manage_settings';
+
+export const ADMIN_PERMISSION_LIST: {
+  key: AdminPermission;
+  label: string;
+  description: string;
+}[] = [
+  {
+    key: 'manage_enrollments',
+    label: 'إدارة طلبات الالتحاق',
+    description: 'مراجعة واعتماد ورفض طلبات الالتحاق وإسناد المعلمين وتفعيل الاشتراكات',
+  },
+  {
+    key: 'manage_students',
+    label: 'إدارة الطلاب',
+    description: 'استعراض حسابات الطلاب وتحديث بياناتهم وتفعيلها أو إيقافها',
+  },
+  {
+    key: 'manage_teachers',
+    label: 'إدارة المعلمين',
+    description: 'مراجعة طلبات المعلمين وجدولة المقابلات وإنشاء وإدارة حسابات المعلمين',
+  },
+  {
+    key: 'manage_schedule',
+    label: 'إدارة الفصول والحلقات',
+    description: 'جدولة الحصص المباشرة ومتابعة غرف Agora وحصة الاستهلاك الشهرية',
+  },
+  {
+    key: 'manage_payments',
+    label: 'إدارة المدفوعات اليدوية',
+    description: 'تسجيل المدفوعات اليدوية وتفعيل أو تعليق اشتراكات الدورات',
+  },
+  {
+    key: 'manage_courses',
+    label: 'إدارة الدورات والمواد',
+    description: 'مزامنة الدورات وتفعيلها وإضافة أو حذف المواد التعليمية المحمية',
+  },
+  {
+    key: 'manage_inquiries',
+    label: 'إدارة الرسائل والاستفسارات',
+    description: 'متابعة رسائل صفحة التواصل وتحديث حالة الرد',
+  },
+  {
+    key: 'manage_accounts',
+    label: 'إدارة الحسابات والدعوات',
+    description: 'إدارة حسابات المعلمين والطلاب وإصدار دعوات المعلمين',
+  },
+  {
+    key: 'view_audit',
+    label: 'عرض سجل التدقيق',
+    description: 'الاطلاع على سجل العمليات الإدارية والتدقيق الأمني',
+  },
+  {
+    key: 'manage_settings',
+    label: 'إدارة إعدادات المنصة',
+    description: 'تحديث إعدادات الأكاديمية وحصة البث وأدوات الصيانة',
+  },
+];
+
 export interface Course {
   id: CourseId;
   title: string;
@@ -60,11 +129,14 @@ export interface RoleJourney {
 
 export interface UserProfileRecord {
   uid: string;
+  name: string;
   username?: string;
-  displayName: string;
+  email?: string;
   role: UserRole;
+  active: boolean;
+  mustChangePassword: boolean;
+  permissions: AdminPermission[];
   accountStatus: AccountStatus;
-  canManageAdmins?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -73,6 +145,7 @@ export interface UserPrivateInfoRecord {
   uid: string;
   email: string;
   phone: string;
+  username?: string;
   ageGroup?: string;
   learningLevel?: string;
 }
@@ -433,24 +506,27 @@ export interface AuthSession {
   name: string;
   email: string;
   emailVerified: boolean;
+  active: boolean;
+  mustChangePassword: boolean;
+  permissions: AdminPermission[];
   accountStatus: AccountStatus;
   isSuperAdmin?: boolean;
-  canManageAdmins?: boolean;
 }
 
 export interface ManagedAccountRecord {
   uid: string;
   username?: string;
-  displayName: string;
+  name: string;
   email: string;
   phone: string;
   role: UserRole;
-  claimRole: UserRole | null;
+  active: boolean;
+  mustChangePassword: boolean;
+  permissions: AdminPermission[];
   accountStatus: AccountStatus;
   emailVerified: boolean;
   disabled: boolean;
   isSuperAdmin?: boolean;
-  canManageAdmins?: boolean;
   createdAt?: string;
   updatedAt?: string;
   teacherProfile?: {
@@ -472,7 +548,8 @@ export interface CreateManagedAccountPayload {
   confirmPassword?: string;
   role: 'teacher' | 'admin';
   provisioningMode?: 'direct_password' | 'setup_link';
-  canManageAdmins?: boolean;
+  permissions?: AdminPermission[];
+  mustChangePassword?: boolean;
   requiresApproval?: boolean;
   phone?: string;
   qualifications?: string;
@@ -490,10 +567,13 @@ export interface CreateManagedAccountResult {
 
 export interface UpdateManagedAccountPayload {
   accountStatus?: AccountStatus;
+  active?: boolean;
   role?: UserRole;
-  canManageAdmins?: boolean;
+  permissions?: AdminPermission[];
+  mustChangePassword?: boolean;
   username?: string;
   email?: string;
+  name?: string;
   fullName?: string;
   phone?: string;
   qualifications?: string;
@@ -512,7 +592,7 @@ export interface InvitationRecord {
   email: string;
   fullName: string;
   role: 'teacher' | 'admin';
-  canManageAdmins?: boolean;
+  permissions?: AdminPermission[];
   status: InvitationStatus;
   createdByUid: string;
   createdByEmail: string;
@@ -527,7 +607,7 @@ export interface CreateInvitationPayload {
   email: string;
   fullName: string;
   role: 'teacher' | 'admin';
-  canManageAdmins?: boolean;
+  permissions?: AdminPermission[];
   expiresInHours?: number;
   phone?: string;
   qualifications?: string;
@@ -544,6 +624,6 @@ export interface VerifiedInvitationInfo {
   email: string;
   fullName: string;
   role: 'teacher' | 'admin';
+  permissions?: AdminPermission[];
   expiresAt: string;
 }
-
