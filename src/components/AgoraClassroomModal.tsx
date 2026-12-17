@@ -256,7 +256,7 @@ export const AgoraClassroomModal: React.FC = () => {
   const isTeacher =
     Boolean(auth && liveLesson) &&
     (auth?.uid === liveLesson?.teacherId || auth?.role === 'teacher');
-  const isAdmin = auth?.role === 'admin' || auth?.role === 'manager';
+  const isAdmin = auth?.role === 'super_admin' || auth?.role === 'admin';
   const canControlLesson = Boolean(isTeacher || isAdmin);
 
   // Sync live lesson, participants, and attendance subcollections from Firestore
@@ -1466,10 +1466,10 @@ export const AgoraClassroomModal: React.FC = () => {
                                 <p className="text-[11px] text-[#4B5851]">
                                   {p.role === 'teacher'
                                     ? 'معلم'
-                                    : p.role === 'manager'
-                                    ? 'مدير'
+                                    : p.role === 'super_admin'
+                                    ? 'المدير العام'
                                     : p.role === 'admin'
-                                    ? 'مشرف'
+                                    ? 'مدير'
                                     : 'طالب'}{' '}
                                   ·{' '}
                                   {p.state === 'in_room'

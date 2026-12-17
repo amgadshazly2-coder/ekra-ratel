@@ -98,14 +98,14 @@ export const Navbar: React.FC = () => {
   const getDashboardRoute = (): PageRoute => {
     if (!auth) return 'home';
     if (auth.role === 'teacher') return 'teacher-dashboard';
-    if (auth.role === 'admin' || auth.role === 'manager') return 'admin-dashboard';
+    if (auth.role === 'super_admin' || auth.role === 'admin') return 'admin-dashboard';
     return 'student-dashboard';
   };
 
   const roleLabel =
-    auth?.role === 'admin'
+    auth?.role === 'super_admin'
       ? 'مدير عام'
-      : auth?.role === 'manager'
+      : auth?.role === 'admin'
       ? 'مدير'
       : auth?.role === 'teacher'
       ? 'معلم'
@@ -195,7 +195,7 @@ export const Navbar: React.FC = () => {
                     المصحف التفاعلي والحفظ
                   </button>
 
-                  {(auth.role === 'student' || auth.role === 'manager' || auth.role === 'admin') && (
+                  {(auth.role === 'student' || auth.role === 'admin' || auth.role === 'super_admin') && (
                     <button
                       type="button"
                       onClick={() => handleRouteNav('student-dashboard')}
@@ -205,7 +205,7 @@ export const Navbar: React.FC = () => {
                     </button>
                   )}
 
-                  {(auth.role === 'teacher' || auth.role === 'manager' || auth.role === 'admin') && (
+                  {(auth.role === 'teacher' || auth.role === 'admin' || auth.role === 'super_admin') && (
                     <button
                       type="button"
                       onClick={() => handleRouteNav('teacher-dashboard')}
@@ -215,7 +215,7 @@ export const Navbar: React.FC = () => {
                     </button>
                   )}
 
-                  {(auth.role === 'admin' || auth.role === 'manager') && (
+                  {(auth.role === 'super_admin' || auth.role === 'admin') && (
                     <button
                       type="button"
                       onClick={() => handleRouteNav('admin-dashboard')}

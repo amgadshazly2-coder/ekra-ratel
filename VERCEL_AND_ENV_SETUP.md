@@ -62,23 +62,24 @@ openssl rand -hex 32
 
 ---
 
-## 4. استخدام صفحة تأسيس أول مدير (`/secret-admin-setup`)
+## 4. استخدام صفحة تأسيس أول مدير عام (`/secret-admin-setup`)
 
 1. بعد نشر المشروع وضبط `ADMIN_SETUP_SECRET` و`FIREBASE_SERVICE_ACCOUNT_JSON`، افتح:
    `https://your-domain.vercel.app/secret-admin-setup`
 2. أدخل:
    - الاسم بالكامل
    - البريد الإلكتروني
+   - اسم المستخدم (اختياري — للدخول باسم المستخدم)
    - كلمة المرور (8 أحرف على الأقل تشمل حروفاً وأرقاماً)
    - تأكيد كلمة المرور
    - مفتاح التأسيس السري المطابق لقيمة `ADMIN_SETUP_SECRET`
 3. عند النجاح:
    - ينشئ الخادم المستخدم عبر **Firebase Admin SDK** ويضبط له Custom Claims:
-     `{ role: 'admin', admin: true, superAdmin: true, canManageManagers: true }`.
+     `{ role: 'super_admin', super_admin: true, superAdmin: true, canManageAdmins: true }`.
    - يكتب قفل الإغلاق الذري في `/systemState/adminBootstrap` مع وثائق `/admins/{uid}` و`/users/{uid}`.
    - تُغلق الصفحة نهائياً، وعند أي زيارة لاحقة يظهر فقط:
      **«تم إغلاق مرحلة التأسيس، يرجى تسجيل الدخول.»**
-4. توجّه إلى الصفحة الرئيسية وسجّل الدخول عبر نموذج الدخول الموحد لتُفتح لك لوحة تحكم المدير تلقائياً.
+4. توجّه إلى الصفحة الرئيسية وسجّل الدخول عبر نموذج الدخول الموحد بالبريد الإلكتروني أو اسم المستخدم لتُفتح لك لوحة تحكم المدير تلقائياً.
 
 ---
 

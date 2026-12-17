@@ -191,8 +191,8 @@ export const AdminDashboard: React.FC = () => {
   const [actionNotice, setActionNotice] = useState('');
   const [actionError, setActionError] = useState('');
 
-  const isSuperAdmin = Boolean(sessionAuth?.isSuperAdmin);
-  const canCreateManager = Boolean(sessionAuth?.isSuperAdmin || sessionAuth?.canManageManagers);
+  const isSuperAdmin = Boolean(sessionAuth?.isSuperAdmin || sessionAuth?.role === 'super_admin');
+  const canCreateAdmin = Boolean(isSuperAdmin || sessionAuth?.canManageAdmins);
 
   const loadFullAccounts = useCallback(async () => {
     setLoadingAccounts(true);
@@ -230,8 +230,8 @@ export const AdminDashboard: React.FC = () => {
       accountStatus: u.accountStatus,
       emailVerified: true,
       disabled: u.accountStatus === 'suspended',
-      isSuperAdmin: u.role === 'admin',
-      canManageManagers: Boolean(u.canManageManagers),
+      isSuperAdmin: u.role === 'super_admin',
+      canManageAdmins: Boolean(u.canManageAdmins),
       createdAt: u.createdAt,
       updatedAt: u.updatedAt,
     }));
@@ -363,7 +363,7 @@ export const AdminDashboard: React.FC = () => {
   };
 
   return (
-    <ProtectedRouteGate allowedRoles={['admin', 'manager']}>
+    <ProtectedRouteGate allowedRoles={['super_admin', 'admin']}>
       <div className="py-8 sm:py-12">
         <div className="max-w-[1280px] mx-auto px-5 sm:px-8 space-y-8">
           <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-6 border-b border-[#E2D9C5]">
@@ -1229,7 +1229,7 @@ export const AdminDashboard: React.FC = () => {
                     e.preventDefault();
                     setActionError('');
                     setActionNotice('');
-                    if (!canCreateManager) {
+                    if (!canCreateAdmin) {
                       setActionError('إنشاء حساب مدير جديد متاح للمدير العام أو لمن فُوّض بذلك.');
                       return;
                     }
@@ -1255,7 +1255,7 @@ export const AdminDashboard: React.FC = () => {
                     }
                     setCreatingAdmin(true);
                     try {
-                      const targetRole: 'admin' | 'manager' = isSuperAdmin ? 'admin' : 'manager';
+                      const targetRole: 'admin' = 'admin';
                       const res = await createManagedAccount({
                         fullName: newAdminName.trim(),
                         email: newAdminEmail.trim().toLowerCase(),
@@ -1288,11 +1288,11 @@ export const AdminDashboard: React.FC = () => {
                       <h3 className="font-display text-2xl font-bold">إضافة مدير</h3>
                     </div>
                     <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded bg-[#EEF5F1] text-[#0D4A38]">
-                      {isSuperAdmin ? 'صلاحية مدير عام (Admin)' : 'مدير أكاديمية (Manager)'}
+                      مدير أكاديمية (Admin)
                     </span>
                   </div>
 
-                  {!canCreateManager ? (
+                  {!canCreateAdmin ? (
                     <p className="text-xs text-[#4B5851] leading-6">
                       إنشاء حسابات المديرين الجدد مقتصر على المدير العام أو المدير المفوّض صراحةً.
                     </p>
@@ -1322,7 +1322,7 @@ export const AdminDashboard: React.FC = () => {
                             dir="ltr"
                             value={newAdminEmail}
                             onChange={(e) => setNewAdminEmail(e.target.value)}
-                            placeholder="manager@iqra-academy.com"
+                            placeholder="admin@iqra-academy.com"
                             className="w-full px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
                           />
                         </div>
@@ -1646,8 +1646,8 @@ export const AdminDashboard: React.FC = () => {
                       className="w-full px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-xs"
                     >
                       <option value="all">كل الأدوار</option>
-                      <option value="admin">مدير النظام (Admin)</option>
-                      <option value="manager">مدير أكاديمية (Manager)</option>
+                      <option value="super_admin">المدير العام (Super Admin)</option>
+                      <option value="admin">مدير أكاديمية (Admin)</option>
                       <option value="teacher">معلم (Teacher)</option>
                       <option value="student">طالب (Student)</option>
                     </select>
@@ -1684,7 +1684,10 @@ export const AdminDashboard: React.FC = () => {
                     {filteredManagedUsers.map((u) => {
                       const isSelf = u.uid === sessionAuth?.uid;
                       const isBusy = busyUid === u.uid;
-                      const targetProtected = Boolean(u.isSuperAdmin && !isSuperAdmin);
+                      const isTargetSuperAdmin = Boolean(u.isSuperAdmin || u.role === 'super_admin');
+                      const targetProtected =
+                        Boolean(isTargetSuperAdmin && !isSuperAdmin) ||
+                        Boolean(u.role === 'admin' && !canCreateAdmin);
                       const isEditing = editingUid === u.uid;
                       const isResettingPw = resetPwUid === u.uid;
                       const isConfirmDel = confirmDeleteUid === u.uid;
@@ -1697,18 +1700,18 @@ export const AdminDashboard: React.FC = () => {
                                 <p className="font-semibold text-[#18201C]">{u.displayName}</p>
                                 <span
                                   className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
-                                    u.role === 'admin'
+                                    u.role === 'super_admin'
                                       ? 'bg-[#0D4A38] text-[#FAF7F0]'
-                                      : u.role === 'manager'
+                                      : u.role === 'admin'
                                       ? 'bg-[#EEF5F1] text-[#0D4A38]'
                                       : u.role === 'teacher'
                                       ? 'bg-[#F3EDE0] text-[#B88E44]'
                                       : 'bg-[#FAF7F0] text-[#4B5851] border border-[#E2D9C5]'
                                   }`}
                                 >
-                                  {u.role === 'admin'
+                                  {u.role === 'super_admin'
                                     ? 'مدير عام'
-                                    : u.role === 'manager'
+                                    : u.role === 'admin'
                                     ? 'مدير'
                                     : u.role === 'teacher'
                                     ? 'معلم'
@@ -1903,7 +1906,7 @@ export const AdminDashboard: React.FC = () => {
                                     fullName: editDisplayName.trim(),
                                     email: editEmail.trim() ? editEmail.trim().toLowerCase() : undefined,
                                     phone: editPhone.trim() || undefined,
-                                    role: !isSelf && !u.isSuperAdmin ? editRole : undefined,
+                                    role: !isSelf && !isTargetSuperAdmin ? editRole : undefined,
                                   });
                                   setManagedAccounts((prev) =>
                                     prev.map((item) => (item.uid === u.uid ? upd : item))
@@ -1945,7 +1948,7 @@ export const AdminDashboard: React.FC = () => {
                                 className="px-3 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs text-left"
                               />
                               <div className="flex items-center gap-2">
-                                {!isSelf && !u.isSuperAdmin && (
+                                {!isSelf && !isTargetSuperAdmin && (
                                   <select
                                     value={editRole}
                                     onChange={(e) => setEditRole(e.target.value as UserRole)}
@@ -1953,7 +1956,9 @@ export const AdminDashboard: React.FC = () => {
                                   >
                                     <option value="student">طالب</option>
                                     <option value="teacher">معلم</option>
-                                    {canCreateManager && <option value="manager">مدير</option>}
+                                    {(canCreateAdmin || u.role === 'admin') && (
+                                      <option value="admin">مدير</option>
+                                    )}
                                   </select>
                                 )}
                                 <button

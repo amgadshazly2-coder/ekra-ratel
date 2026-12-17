@@ -74,8 +74,8 @@ export const TeacherDashboard: React.FC = () => {
   const [savingMat, setSavingMat] = useState(false);
 
   const isTeacherApproved =
+    auth?.role === 'super_admin' ||
     auth?.role === 'admin' ||
-    auth?.role === 'manager' ||
     (auth?.accountStatus === 'approved' && myTeacherApp?.status === 'approved');
 
   useEffect(() => {
@@ -172,7 +172,7 @@ export const TeacherDashboard: React.FC = () => {
   };
 
   return (
-    <ProtectedRouteGate allowedRoles={['teacher', 'manager', 'admin']}>
+    <ProtectedRouteGate allowedRoles={['teacher', 'admin', 'super_admin']}>
       <div className="py-8 sm:py-12">
         <div className="max-w-[1280px] mx-auto px-5 sm:px-8 space-y-8">
 

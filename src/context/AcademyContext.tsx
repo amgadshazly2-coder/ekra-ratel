@@ -80,8 +80,15 @@ import {
   VerifiedInvitationInfo,
 } from '../types/academy';
 
+export function normalizeCanonicalRole(raw: unknown): UserRole {
+  if (raw === 'super_admin') return 'super_admin';
+  if (raw === 'admin' || raw === 'manager') return 'admin';
+  if (raw === 'teacher') return 'teacher';
+  return 'student';
+}
+
 export function isStaffRole(role?: UserRole | null): boolean {
-  return role === 'admin' || role === 'manager';
+  return role === 'super_admin' || role === 'admin';
 }
 
 interface AcademyContextValue {
@@ -141,7 +148,7 @@ interface AcademyContextValue {
     token: string;
     fullName?: string;
     phone?: string;
-  }) => Promise<{ role: 'teacher' | 'manager'; canManageManagers: boolean; name: string }>;
+  }) => Promise<{ role: 'teacher' | 'admin'; canManageAdmins: boolean; name: string }>;
   coursesCatalog: Course[];
   enrollments: StudentEnrollment[];
   courseAccessGrants: CourseAccessGrant[];
@@ -695,29 +702,34 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  // Resolve Auth + RBAC role cleanly (Firebase Custom Claims first, then /admins + /users)
+  // Resolve Auth + RBAC role cleanly (Firebase Custom Claims + /admins verification first, then /users)
   const resolveUserSession = async (
     user: User,
     forceTokenRefresh = false
   ): Promise<AuthSession> => {
     let claimRole: UserRole | null = null;
-    let claimCanManageManagers = false;
+    let claimCanManageAdmins = false;
     try {
       const tokenResult = await user.getIdTokenResult(forceTokenRefresh);
       if (user.emailVerified) {
         if (
-          tokenResult.claims?.superAdmin === true ||
-          tokenResult.claims?.admin === true ||
-          tokenResult.claims?.role === 'admin'
+          tokenResult.claims?.role === 'super_admin' ||
+          tokenResult.claims?.super_admin === true ||
+          tokenResult.claims?.superAdmin === true
         ) {
-          claimRole = 'admin';
-          claimCanManageManagers = true;
+          claimRole = 'super_admin';
+          claimCanManageAdmins = true;
         } else if (
+          tokenResult.claims?.role === 'admin' ||
+          tokenResult.claims?.admin === true ||
           tokenResult.claims?.role === 'manager' ||
           tokenResult.claims?.manager === true
         ) {
-          claimRole = 'manager';
-          claimCanManageManagers = tokenResult.claims?.canManageManagers === true;
+          claimRole = 'admin';
+          claimCanManageAdmins = Boolean(
+            tokenResult.claims?.canManageAdmins === true ||
+              tokenResult.claims?.canManageManagers === true
+          );
         } else if (tokenResult.claims?.role === 'teacher' || tokenResult.claims?.teacher === true) {
           claimRole = 'teacher';
         } else if (tokenResult.claims?.role === 'student') {
@@ -728,24 +740,23 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       // ignore token claim lookup error
     }
 
-    if (claimRole !== 'admin' && user.emailVerified) {
+    let hasAdminMarkerDoc = false;
+    if (user.emailVerified) {
       try {
         const adminSnap = await getDoc(doc(db, 'admins', user.uid));
-        if (adminSnap.exists()) {
-          claimRole = 'admin';
-          claimCanManageManagers = true;
-        }
+        hasAdminMarkerDoc = adminSnap.exists();
       } catch {
-        // not a Super Admin
+        hasAdminMarkerDoc = false;
       }
     }
 
     const pendingReg = readPendingRegistration(user.uid);
     if (
       user.emailVerified &&
+      claimRole !== 'super_admin' &&
       claimRole !== 'admin' &&
-      claimRole !== 'manager' &&
       claimRole !== 'teacher' &&
+      !hasAdminMarkerDoc &&
       pendingReg
     ) {
       try {
@@ -770,9 +781,9 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
           uid: d.uid,
           username: typeof d.username === 'string' ? d.username : undefined,
           displayName: d.displayName,
-          role: d.role,
+          role: normalizeCanonicalRole(d.role),
           accountStatus: d.accountStatus,
-          canManageManagers: Boolean(d.canManageManagers === true),
+          canManageAdmins: Boolean(d.canManageAdmins === true || d.canManageManagers === true),
           createdAt: formatTs(d.createdAt),
           updatedAt: formatTs(d.updatedAt),
         };
@@ -806,13 +817,14 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
 
     const safeProfileRole: UserRole | undefined =
-      profile?.role === 'admin' ? undefined : profile?.role;
-    const resolvedRole: UserRole = claimRole ?? safeProfileRole ?? 'student';
-    const isSuperAdmin = resolvedRole === 'admin';
-    const canManageManagers =
+      profile?.role === 'super_admin' || profile?.role === 'admin' ? undefined : profile?.role;
+    const verifiedClaimRole: UserRole | null =
+      claimRole === 'super_admin' && !hasAdminMarkerDoc ? null : claimRole;
+    const resolvedRole: UserRole = verifiedClaimRole ?? safeProfileRole ?? 'student';
+    const isSuperAdmin = Boolean(resolvedRole === 'super_admin' && hasAdminMarkerDoc);
+    const canManageAdmins =
       isSuperAdmin ||
-      (resolvedRole === 'manager' &&
-        (claimCanManageManagers || Boolean(profile?.canManageManagers)));
+      (resolvedRole === 'admin' && (claimCanManageAdmins || Boolean(profile?.canManageAdmins)));
 
     const session: AuthSession = {
       uid: user.uid,
@@ -827,9 +839,9 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       email: user.email || '',
       emailVerified: user.emailVerified,
       isSuperAdmin,
-      canManageManagers,
+      canManageAdmins,
       accountStatus:
-        resolvedRole === 'admin'
+        resolvedRole === 'super_admin'
           ? profile?.accountStatus === 'suspended'
             ? 'suspended'
             : 'approved'
@@ -928,7 +940,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const unsubs: (() => void)[] = [];
 
     // Keep caller's own user profile in sync so approval/suspension/delegation takes effect immediately
-    if (role !== 'admin') {
+    if (role !== 'super_admin') {
       unsubs.push(
         onSnapshot(
           doc(db, 'users', uid),
@@ -939,9 +951,9 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 uid: d.uid,
                 username: typeof d.username === 'string' ? d.username : undefined,
                 displayName: d.displayName,
-                role: d.role,
+                role: normalizeCanonicalRole(d.role),
                 accountStatus: d.accountStatus,
-                canManageManagers: Boolean(d.canManageManagers === true),
+                canManageAdmins: Boolean(d.canManageAdmins === true || d.canManageManagers === true),
                 createdAt: formatTs(d.createdAt),
                 updatedAt: formatTs(d.updatedAt),
               };
@@ -950,10 +962,16 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 prev
                   ? {
                       ...prev,
-                      role: nextProfile.role === 'admin' ? prev.role : nextProfile.role,
+                      role:
+                        nextProfile.role === 'super_admin' || nextProfile.role === 'admin'
+                          ? prev.role
+                          : nextProfile.role,
                       name: nextProfile.displayName || prev.name,
                       accountStatus: nextProfile.accountStatus,
-                      canManageManagers: Boolean(nextProfile.canManageManagers),
+                      canManageAdmins:
+                        prev.role === 'super_admin' || prev.role === 'admin'
+                          ? Boolean(prev.isSuperAdmin || nextProfile.canManageAdmins)
+                          : false,
                     }
                   : prev
               );
@@ -1067,9 +1085,11 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 const x = d.data();
                 return {
                   uid: x.uid,
+                  username: typeof x.username === 'string' ? x.username : undefined,
                   displayName: x.displayName,
-                  role: x.role,
+                  role: normalizeCanonicalRole(x.role),
                   accountStatus: x.accountStatus,
+                  canManageAdmins: Boolean(x.canManageAdmins === true || x.canManageManagers === true),
                   createdAt: formatTs(x.createdAt),
                 };
               })
@@ -1675,10 +1695,12 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   ) => {
     if (!user.emailVerified) return;
 
-    // Never overwrite or downgrade an administrator or manager profile
+    // Never overwrite or downgrade an administrator or super_admin profile
     try {
       const tokenRes = await user.getIdTokenResult();
       if (
+        tokenRes.claims?.role === 'super_admin' ||
+        tokenRes.claims?.super_admin === true ||
         tokenRes.claims?.superAdmin === true ||
         tokenRes.claims?.admin === true ||
         tokenRes.claims?.role === 'admin' ||
@@ -1729,6 +1751,8 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const user = cred.user;
       const tokenResult = await user.getIdTokenResult(true);
       const hasExistingRoleClaim =
+        tokenResult.claims?.role === 'super_admin' ||
+        tokenResult.claims?.super_admin === true ||
         tokenResult.claims?.superAdmin === true ||
         tokenResult.claims?.admin === true ||
         tokenResult.claims?.role === 'admin' ||
@@ -2140,7 +2164,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       valid?: boolean;
       email?: string;
       fullName?: string;
-      role?: 'teacher' | 'manager';
+      role?: 'teacher' | 'admin' | 'manager';
       expiresAt?: string;
       message?: string;
     };
@@ -2151,7 +2175,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       valid: true,
       email: data.email,
       fullName: data.fullName || '',
-      role: data.role,
+      role: data.role === 'teacher' ? 'teacher' : 'admin',
       expiresAt: data.expiresAt || '',
     };
   };
@@ -2160,7 +2184,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     token: string;
     fullName?: string;
     phone?: string;
-  }): Promise<{ role: 'teacher' | 'manager'; canManageManagers: boolean; name: string }> => {
+  }): Promise<{ role: 'teacher' | 'admin'; canManageAdmins: boolean; name: string }> => {
     if (!auth.currentUser) {
       throw new Error('يجب تسجيل الدخول أو إنشاء حساب بالبريد المدعو أولاً.');
     }
@@ -2175,7 +2199,8 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
-      role?: 'teacher' | 'manager';
+      role?: 'teacher' | 'admin' | 'manager';
+      canManageAdmins?: boolean;
       canManageManagers?: boolean;
       name?: string;
       message?: string;
@@ -2187,8 +2212,8 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     await resolveUserSession(auth.currentUser, true);
     clearPendingInviteToken();
     return {
-      role: data.role,
-      canManageManagers: Boolean(data.canManageManagers),
+      role: data.role === 'teacher' ? 'teacher' : 'admin',
+      canManageAdmins: Boolean(data.canManageAdmins ?? data.canManageManagers),
       name: data.name || auth.currentUser.displayName || 'مستخدم',
     };
   };
@@ -3078,11 +3103,11 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   ) => {
     if (!firebaseUser || !authSession) return;
     const participantRef = doc(db, 'lessons', lessonId, 'participants', firebaseUser.uid);
-    const role: 'student' | 'teacher' | 'manager' | 'admin' =
+    const role: 'student' | 'teacher' | 'admin' | 'super_admin' =
       authSession.role === 'teacher'
         ? 'teacher'
-        : authSession.role === 'manager'
-        ? 'manager'
+        : authSession.role === 'super_admin'
+        ? 'super_admin'
         : authSession.role === 'admin'
         ? 'admin'
         : 'student';

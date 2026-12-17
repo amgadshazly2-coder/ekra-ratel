@@ -8,9 +8,9 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9._\\-]+$" },
         "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
-        "role": { "type": "string", "enum": ["student", "teacher", "manager", "admin"] },
+        "role": { "type": "string", "enum": ["student", "teacher", "admin", "super_admin"] },
         "accountStatus": { "type": "string", "enum": ["pending", "approved", "suspended"] },
-        "canManageManagers": { "type": "boolean" },
+        "canManageAdmins": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -259,7 +259,7 @@
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
-        "role": { "type": "string", "enum": ["student", "teacher", "manager", "admin"] },
+        "role": { "type": "string", "enum": ["student", "teacher", "admin", "super_admin"] },
         "state": { "type": "string", "enum": ["waiting", "in_room", "left"] },
         "audioEnabled": { "type": "boolean" },
         "videoEnabled": { "type": "boolean" },
@@ -441,7 +441,7 @@
       "description": "Role-scoped operational notification for admin reviews, teacher approvals, and enrollment updates.",
       "type": "object",
       "properties": {
-        "recipientRole": { "type": "string", "enum": ["admin", "manager", "teacher", "student"] },
+        "recipientRole": { "type": "string", "enum": ["super_admin", "admin", "teacher", "student"] },
         "recipientUid": { "type": "string", "maxLength": 128 },
         "type": { "type": "string", "enum": ["teacher_application", "enrollment_request", "teacher_approved", "teacher_rejected", "enrollment_approved", "payment_verified", "system"] },
         "title": { "type": "string", "minLength": 2, "maxLength": 160 },
@@ -456,14 +456,14 @@
     },
     "AccountInvitation": {
       "title": "AccountInvitation",
-      "description": "Single-use expiring backend-managed invitation for teacher or manager account activation (stores SHA-256 token hash only).",
+      "description": "Single-use expiring backend-managed invitation for teacher or admin account activation (stores SHA-256 token hash only).",
       "type": "object",
       "properties": {
         "inviteId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "format": "email", "maxLength": 150 },
         "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
-        "role": { "type": "string", "enum": ["teacher", "manager"] },
-        "grantManagerCreation": { "type": "boolean" },
+        "role": { "type": "string", "enum": ["teacher", "admin"] },
+        "canManageAdmins": { "type": "boolean" },
         "tokenHash": { "type": "string", "minLength": 64, "maxLength": 128 },
         "status": { "type": "string", "enum": ["pending", "accepted", "revoked", "expired"] },
         "specialties": { "type": "array", "maxLength": 3 },

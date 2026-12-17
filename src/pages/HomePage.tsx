@@ -132,7 +132,7 @@ export const HomePage: React.FC = () => {
   };
 
   const routeAfterLogin = (role: UserRole) => {
-    if (role === 'admin' || role === 'manager') navigate('admin-dashboard');
+    if (role === 'super_admin' || role === 'admin') navigate('admin-dashboard');
     else if (role === 'teacher') navigate('teacher-dashboard');
     else navigate('student-dashboard');
   };
@@ -193,7 +193,7 @@ export const HomePage: React.FC = () => {
   };
 
   const getActiveDashboard = () => {
-    if (auth?.role === 'admin' || auth?.role === 'manager') return 'admin-dashboard' as const;
+    if (auth?.role === 'super_admin' || auth?.role === 'admin') return 'admin-dashboard' as const;
     if (auth?.role === 'teacher') return 'teacher-dashboard' as const;
     return 'student-dashboard' as const;
   };
@@ -353,9 +353,9 @@ export const HomePage: React.FC = () => {
                     <p className="text-xs sm:text-sm text-[#56645C]">
                       الحساب المفعّل:{' '}
                       <strong className="text-[#0D4A38]">
-                        {auth.role === 'admin'
+                        {auth.role === 'super_admin'
                           ? 'المدير العام للأكاديمية'
-                          : auth.role === 'manager'
+                          : auth.role === 'admin'
                             ? 'مدير الأكاديمية'
                             : auth.role === 'teacher'
                               ? 'معلم قرآن كريم'

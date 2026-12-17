@@ -64,7 +64,7 @@ export const AuthPage: React.FC = () => {
   const isInviteMode = Boolean(pendingInviteToken);
 
   const redirectByRole = (role: UserRole) => {
-    if (role === 'admin' || role === 'manager') navigate('admin-dashboard');
+    if (role === 'super_admin' || role === 'admin') navigate('admin-dashboard');
     else if (role === 'teacher') navigate('teacher-dashboard');
     else navigate('student-dashboard');
   };
@@ -252,7 +252,7 @@ export const AuthPage: React.FC = () => {
   );
 
   const inviteRoleLabel =
-    inviteInfo?.role === 'manager' ? 'مدير بالأكاديمية (Manager)' : 'معلم معتمد (Teacher)';
+    inviteInfo?.role === 'admin' ? 'مدير بالأكاديمية (Admin)' : 'معلم معتمد (Teacher)';
 
   return (
     <div className="py-12 sm:py-16">
@@ -704,9 +704,9 @@ export const AuthPage: React.FC = () => {
                   <p className="text-sm text-[#4B5851]">
                     تم التحقق من هويتك كـ{' '}
                     <strong className="text-[#0D4A38]">
-                      {auth.role === 'admin'
+                      {auth.role === 'super_admin'
                         ? 'مدير عام النظام'
-                        : auth.role === 'manager'
+                        : auth.role === 'admin'
                         ? 'مدير الأكاديمية'
                         : 'معلم معتمد'}
                     </strong>

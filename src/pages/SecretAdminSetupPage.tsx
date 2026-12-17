@@ -27,6 +27,7 @@ export const SecretAdminSetupPage: React.FC = () => {
   const [statusError, setStatusError] = useState('');
 
   const [fullName, setFullName] = useState('');
+  const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -69,7 +70,7 @@ export const SecretAdminSetupPage: React.FC = () => {
         setSecretConfigured(data.secretConfigured !== false);
       } catch {
         if (active) {
-          setStatusError('تعذر الاتصال بالخادم للتحقق من حالة تأسيس المدير الأول.');
+          setStatusError('تعذر الاتصال بالخادم للتحقق من حالة تأسيس المدير العام الأول.');
         }
       } finally {
         if (active) setChecking(false);
@@ -87,11 +88,16 @@ export const SecretAdminSetupPage: React.FC = () => {
     setSuccessMessage('');
 
     const cleanedName = fullName.trim();
+    const cleanedUsername = username.trim().toLowerCase();
     const cleanedEmail = email.trim().toLowerCase();
     const cleanedSecret = setupSecret.trim();
 
     if (cleanedName.length < 2) {
       setError('يرجى إدخال الاسم بالكامل (حرفين على الأقل).');
+      return;
+    }
+    if (cleanedUsername && !/^[a-z0-9._-]{3,40}$/.test(cleanedUsername)) {
+      setError('اسم المستخدم يجب أن يتكون من 3 إلى 40 حرفاً بالإنجليزية والأرقام أو (. _ -) فقط.');
       return;
     }
     if (!cleanedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanedEmail)) {
@@ -118,6 +124,7 @@ export const SecretAdminSetupPage: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fullName: cleanedName,
+          username: cleanedUsername || undefined,
           email: cleanedEmail,
           password,
           confirmPassword,
@@ -137,12 +144,12 @@ export const SecretAdminSetupPage: React.FC = () => {
       }
 
       if (!res.ok) {
-        setError(data.message || 'تعذر إنشاء حساب المدير الأول.');
+        setError(data.message || 'تعذر إنشاء حساب المدير العام الأول.');
         return;
       }
 
       setSuccessMessage(
-        data.message || 'تم إنشاء حساب المدير الأول بنجاح وإغلاق صفحة التأسيس نهائياً.'
+        data.message || 'تم إنشاء حساب المدير العام الأول (Super Admin) بنجاح وإغلاق صفحة التأسيس نهائياً.'
       );
       setInitialized(true);
       setPassword('');
@@ -162,13 +169,13 @@ export const SecretAdminSetupPage: React.FC = () => {
           <div className="space-y-2 border-b border-[#E2D9C5] pb-5">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#B88E44]">
               <ShieldCheck className="w-4 h-4" />
-              <span>الإعداد التأسيسي المحمي للنظام</span>
+              <span>الإعداد التأسيسي المحمي للنظام (Super Admin)</span>
             </div>
             <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#18201C]">
-              تأسيس أول حساب مدير للمنصة
+              تأسيس أول حساب مدير عام للمنصة
             </h1>
             <p className="text-xs sm:text-sm text-[#4B5851] leading-6">
-              تُستخدم هذه الصفحة مرة واحدة فقط عند خلو قاعدة البيانات من أي مدير معتمد، وتُغلق تلقائياً من الخادم فور إتمام الإنشاء.
+              تُستخدم هذه الصفحة مرة واحدة فقط عند خلو قاعدة البيانات من أي مدير عام معتمد، وتُغلق تلقائياً من الخادم فور إتمام الإنشاء.
             </p>
           </div>
 
@@ -197,7 +204,7 @@ export const SecretAdminSetupPage: React.FC = () => {
                 <div className="space-y-1">
                   <p>{successMessage}</p>
                   <p className="text-xs text-[#4B5851]">
-                    يمكنك الآن تسجيل الدخول بالبريد الإلكتروني وكلمة المرور من نموذج الدخول الموحد في الصفحة الرئيسية.
+                    يمكنك الآن تسجيل الدخول بالبريد الإلكتروني أو اسم المستخدم وكلمة المرور من نموذج الدخول الموحد في الصفحة الرئيسية.
                   </p>
                 </div>
               </div>
@@ -246,24 +253,39 @@ export const SecretAdminSetupPage: React.FC = () => {
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  placeholder="الاسم الكامل للمدير الأول"
+                  placeholder="الاسم الكامل للمدير العام الأول"
                   className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm focus:outline-none focus:border-[#0D4A38]"
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-[#18201C] mb-1.5">
-                  البريد الإلكتروني *
-                </label>
-                <input
-                  type="email"
-                  required
-                  dir="ltr"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="admin@iqra-academy.com"
-                  className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left focus:outline-none focus:border-[#0D4A38]"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-[#18201C] mb-1.5">
+                    البريد الإلكتروني *
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    dir="ltr"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="superadmin@iqra-academy.com"
+                    className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left focus:outline-none focus:border-[#0D4A38]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#18201C] mb-1.5">
+                    اسم المستخدم (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="super.admin"
+                    className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left focus:outline-none focus:border-[#0D4A38]"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

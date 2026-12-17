@@ -151,15 +151,15 @@ export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
 
   if (!allowedRoles.includes(auth.role)) {
     const ownDashboard =
-      auth.role === 'admin' || auth.role === 'manager'
+      auth.role === 'super_admin' || auth.role === 'admin'
         ? 'admin-dashboard'
         : auth.role === 'teacher'
         ? 'teacher-dashboard'
         : 'student-dashboard';
     const roleTitle =
-      auth.role === 'admin'
+      auth.role === 'super_admin'
         ? 'المدير العام'
-        : auth.role === 'manager'
+        : auth.role === 'admin'
         ? 'مدير'
         : auth.role === 'teacher'
         ? 'معلم'

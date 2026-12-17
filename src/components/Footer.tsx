@@ -76,7 +76,7 @@ export const Footer: React.FC = () => {
                   لوحة المعلم
                 </button>
               </li>
-              {(auth?.role === 'admin' || auth?.role === 'manager') && (
+              {(auth?.role === 'super_admin' || auth?.role === 'admin') && (
                 <li>
                   <button type="button" onClick={() => navigate('admin-dashboard')} className="hover:text-[#D4B475] cursor-pointer">
                     لوحة الإدارة والتنسيق

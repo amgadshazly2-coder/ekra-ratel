@@ -49,7 +49,7 @@ export const PRODUCTION_SECURITY_CASES: SecurityVerificationCase[] = [
   },
   {
     id: 'SEC-05',
-    description: '5. Approved teacher/manager cannot write /admins/{uid} or escalate to Super Admin',
+    description: '5. Approved teacher/admin cannot write /admins/{uid} or escalate to Super Admin',
     targetPath: '/admins/{uid}',
     operation: 'create',
     expected: 'PERMISSION_DENIED',
@@ -77,7 +77,7 @@ export const PRODUCTION_SECURITY_CASES: SecurityVerificationCase[] = [
   },
   {
     id: 'SEC-09',
-    description: '9. Manager/Admin manually verifies payment and activates courseAccess subscription',
+    description: '9. Admin/Super Admin manually verifies payment and activates courseAccess subscription',
     targetPath: '/courseAccess/{accessId}',
     operation: 'create',
     expected: 'ALLOWED',
@@ -140,7 +140,7 @@ export const PRODUCTION_SECURITY_CASES: SecurityVerificationCase[] = [
   },
   {
     id: 'SEC-18',
-    description: '18. Ordinary managers cannot create managers without delegation (MANAGER_PERMISSION_REQUIRED) and can never assign or modify Super Admin (SUPER_ADMIN_IMMUTABLE / SUPER_ADMIN_PROTECTED)',
+    description: '18. Ordinary admins cannot create admins without delegation (ADMIN_PERMISSION_REQUIRED) and can never assign or modify Super Admin (SUPER_ADMIN_IMMUTABLE / SUPER_ADMIN_PROTECTED)',
     targetPath: '/api/admin/accounts',
     operation: 'post',
     expected: 'PERMISSION_DENIED',
@@ -154,7 +154,7 @@ export const PRODUCTION_SECURITY_CASES: SecurityVerificationCase[] = [
   },
   {
     id: 'SEC-20',
-    description: '20. Account reset-password, setup-link, and delete-account enforce manager/admin hierarchy, SELF_DELETE_BLOCKED, and LAST_ADMIN_PROTECTED',
+    description: '20. Account reset-password, setup-link, and delete-account enforce admin/super_admin hierarchy, SELF_DELETE_BLOCKED, and LAST_ADMIN_PROTECTED',
     targetPath: '/api/admin/accounts/{uid}',
     operation: 'delete',
     expected: 'PERMISSION_DENIED',
@@ -189,21 +189,21 @@ export function runStaticAndUnitSecurityChecks(): void {
   assert.ok(!firebaseLibText.includes('amgadshazly2@gmail.com'), 'src/lib/firebase.ts must not contain hardcoded admin email');
   assert.ok(!contextText.includes('amgadshazly2@gmail.com'), 'AcademyContext.tsx must not contain hardcoded admin email');
 
-  // 2. Super Admin + Manager RBAC in firestore.rules & server.ts
+  // 2. Super Admin + Admin RBAC in firestore.rules & server.ts
   assert.ok(
     rulesText.includes('function isSuperAdmin()') &&
-      rulesText.includes('function isManager()') &&
+      rulesText.includes('function isAdmin()') &&
       rulesText.includes('function isManagerOrAdmin()') &&
       rulesText.includes('function isTargetSuperAdmin(uid)') &&
-      rulesText.includes("request.auth.token.admin == true") &&
+      rulesText.includes("request.auth.token.role == 'super_admin'") &&
       rulesText.includes("request.auth.token.role == 'admin'"),
-    'firestore.rules must enforce Super Admin and Manager RBAC hierarchy'
+    'firestore.rules must enforce Super Admin and Admin RBAC hierarchy'
   );
   assert.ok(
     serverText.includes('isSuperAdminClaim') &&
-      serverText.includes('isManagerClaim') &&
+      serverText.includes('isAdminClaim') &&
       serverText.includes('requireManagerOrAdminCaller'),
-    'server.ts must verify Super Admin and Manager claims/records'
+    'server.ts must verify Super Admin and Admin claims/records'
   );
 
   // 3. Google sign-in error formatting includes actual runtime hostname
@@ -284,13 +284,13 @@ export function runStaticAndUnitSecurityChecks(): void {
       serverText.includes("app.delete('/api/admin/accounts/:uid'") &&
       serverText.includes('SUPER_ADMIN_IMMUTABLE') &&
       serverText.includes('SUPER_ADMIN_PROTECTED') &&
-      serverText.includes('MANAGER_PERMISSION_REQUIRED') &&
+      serverText.includes('ADMIN_PERMISSION_REQUIRED') &&
       serverText.includes('SELF_SUSPEND_BLOCKED') &&
       serverText.includes('SELF_DEMOTE_BLOCKED') &&
       serverText.includes('SELF_DELETE_BLOCKED') &&
       serverText.includes('LAST_ADMIN_PROTECTED') &&
       serverText.includes('RATE_LIMIT_PATH'),
-    'server.ts must enforce full manager/Super Admin RBAC protections across all /api/admin/accounts routes'
+    'server.ts must enforce full Admin/Super Admin RBAC protections across all /api/admin/accounts routes'
   );
   assert.ok(
     serverText.includes("app.get('/api/admin/invitations'") &&
@@ -309,7 +309,7 @@ export function runStaticAndUnitSecurityChecks(): void {
     !navbarText.includes("auth ? 'لوحة الحساب' : 'تسجيل الدخول'") &&
       !navbarText.includes('تسجيل الدخول الموحد') &&
       !navbarText.includes('registerLogoSecretClick') &&
-      navbarText.includes("auth?.role === 'admin'"),
+      navbarText.includes("auth?.role === 'super_admin'"),
     'Navbar must remove unauthenticated login button and secret click triggers'
   );
   assert.ok(
@@ -322,8 +322,8 @@ export function runStaticAndUnitSecurityChecks(): void {
     'HomePage must retain the single #unified-login-card without role selectors or secret triggers'
   );
   assert.ok(
-    !footerText.includes('registerLogoSecretClick') && footerText.includes("auth?.role === 'manager'"),
-    'Footer must remove secret triggers and expose admin dashboard only to admin/manager'
+    !footerText.includes('registerLogoSecretClick') && footerText.includes("auth?.role === 'super_admin'"),
+    'Footer must remove secret triggers and expose admin dashboard only to super_admin/admin'
   );
   assert.ok(
     !journeyText.includes("id: 'admin'") && !journeyText.includes('admin-dashboard'),
@@ -335,8 +335,8 @@ export function runStaticAndUnitSecurityChecks(): void {
       !appText.includes('initialView') &&
       appText.includes("e.key !== 'F8'") &&
       appText.includes('isEditableElement') &&
-      appText.includes("auth?.role === 'manager'"),
-    'App.tsx must route auth to HomePage, remove legacy auth pages/props, and guard F8 for admin/manager'
+      appText.includes("auth?.role === 'super_admin'"),
+    'App.tsx must route auth to HomePage, remove legacy auth pages/props, and guard F8 for super_admin/admin'
   );
   assert.ok(
     !authPageText.includes('handleUnifiedLogin') &&
@@ -348,20 +348,20 @@ export function runStaticAndUnitSecurityChecks(): void {
   );
   assert.ok(
     !modalText.includes('loginToSecretAdminPortal') &&
-      !modalText.includes('<option value="admin">') &&
-      modalText.includes("auth?.role === 'manager'") &&
+      !modalText.includes('<option value="super_admin">') &&
+      modalText.includes("auth?.role === 'super_admin'") &&
       modalText.includes('createManagedAccount') &&
       modalText.includes('createInvitation') &&
       modalText.includes('generateManagedAccountSetupLink'),
     'AdminAccountManagerModal must remove Phase 1 secret login, support Method A & B provisioning, and never expose Super Admin promotion'
   );
   assert.ok(
-    adminDashText.includes("allowedRoles={['admin', 'manager']}") &&
+    adminDashText.includes("allowedRoles={['super_admin', 'admin']}") &&
       adminDashText.includes('إدارة المستخدمين') &&
       adminDashText.includes('إضافة مدير') &&
       adminDashText.includes('إضافة معلم') &&
       adminDashText.includes('إدارة الطلاب'),
-    'AdminDashboard must allow both Super Admin and Manager roles and include Users, Add Manager, Add Teacher, and Students management sections'
+    'AdminDashboard must allow both Super Admin and Admin roles and include Users, Add Admin, Add Teacher, and Students management sections'
   );
   assert.ok(
     contextText.includes('getIdTokenResult') &&
@@ -443,8 +443,8 @@ export function runStaticAndUnitSecurityChecks(): void {
   );
   assert.deepEqual(
     blueprint.entities.UserProfile.properties.role.enum,
-    ['student', 'teacher', 'manager', 'admin'],
-    'UserProfile.role enum must include student, teacher, manager, and admin'
+    ['student', 'teacher', 'admin', 'super_admin'],
+    'UserProfile.role enum must include student, teacher, admin, and super_admin'
   );
 
   // 11. Admin bootstrap validation checks

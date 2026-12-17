@@ -250,20 +250,34 @@ export async function runBootstrapAdmin(): Promise<void> {
   }
 
   await adminAuth.setCustomUserClaims(existingUid, {
-    role: 'admin',
-    admin: true,
+    role: 'super_admin',
+    super_admin: true,
     superAdmin: true,
-    canManageManagers: true,
+    canManageAdmins: true,
   });
 
   const adminRef = adminDb.collection('admins').doc(existingUid);
   const userRef = adminDb.collection('users').doc(existingUid);
   const privateInfoRef = userRef.collection('private').doc('info');
+  const bootstrapRef = adminDb.collection('systemState').doc('adminBootstrap');
   const auditRef = adminDb.collection('auditLogs').doc(`boot_${existingUid}_${Date.now()}`);
 
   const [adminSnap, userSnap] = await Promise.all([adminRef.get(), userRef.get()]);
 
   const batch = adminDb.batch();
+
+  batch.set(
+    bootstrapRef,
+    {
+      status: 'completed',
+      initialized: true,
+      completed: true,
+      adminUid: existingUid,
+      adminEmail: email,
+      completedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: false }
+  );
 
   batch.set(
     adminRef,
@@ -282,9 +296,9 @@ export async function runBootstrapAdmin(): Promise<void> {
     {
       uid: existingUid,
       displayName,
-      role: 'admin',
+      role: 'super_admin',
       accountStatus: 'approved',
-      canManageManagers: true,
+      canManageAdmins: true,
       createdAt: userSnap.exists
         ? (userSnap.data()?.createdAt ?? FieldValue.serverTimestamp())
         : FieldValue.serverTimestamp(),
@@ -310,7 +324,7 @@ export async function runBootstrapAdmin(): Promise<void> {
     actionType: action,
     targetCollection: 'admins',
     targetId: existingUid,
-    summary: `Official administrator account ${action === 'admin_bootstrap_created' ? 'created' : 'reconciled'} via bootstrap CLI.`,
+    summary: `Official Super Admin account ${action === 'admin_bootstrap_created' ? 'created' : 'reconciled'} via bootstrap CLI.`,
     createdAt: FieldValue.serverTimestamp(),
   });
 
@@ -325,8 +339,13 @@ export async function runBootstrapAdmin(): Promise<void> {
         firestoreDatabaseId,
         uid: existingUid,
         email,
-        role: 'admin',
-        customClaims: { role: 'admin', admin: true, superAdmin: true, canManageManagers: true },
+        role: 'super_admin',
+        customClaims: {
+          role: 'super_admin',
+          super_admin: true,
+          superAdmin: true,
+          canManageAdmins: true,
+        },
       },
       null,
       2

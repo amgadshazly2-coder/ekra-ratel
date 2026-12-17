@@ -412,23 +412,33 @@ async function fetchFirestoreDocWithUserToken(
   return { status: 200, doc: json };
 }
 
-type CanonicalRole = 'student' | 'teacher' | 'manager' | 'admin';
+type CanonicalRole = 'student' | 'teacher' | 'admin' | 'super_admin';
+
+function normalizeCanonicalRole(raw: unknown): CanonicalRole | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed === 'super_admin') return 'super_admin';
+  if (trimmed === 'admin' || trimmed === 'manager') return 'admin';
+  if (trimmed === 'teacher') return 'teacher';
+  if (trimmed === 'student') return 'student';
+  return null;
+}
 
 interface VerifiedCaller {
   uid: string;
   email: string;
   emailVerified: boolean;
   isSuperAdminClaim: boolean;
-  isManagerClaim: boolean;
-  canManageManagersClaim: boolean;
+  isAdminClaim: boolean;
+  canManageAdminsClaim: boolean;
   idToken: string;
 }
 
 interface ManagerOrAdminContext {
   isAuthorized: boolean;
   isSuperAdmin: boolean;
-  isManager: boolean;
-  canManageManagers: boolean;
+  isAdmin: boolean;
+  canManageAdmins: boolean;
   accountStatus: string;
   role: CanonicalRole;
 }
@@ -465,14 +475,25 @@ async function verifyCaller(req: express.Request): Promise<VerifiedCaller> {
     });
   }
 
+  const isSuperAdminClaim =
+    decoded.role === 'super_admin' ||
+    decoded.super_admin === true ||
+    decoded.superAdmin === true;
+  const isAdminClaim =
+    !isSuperAdminClaim &&
+    (decoded.role === 'admin' ||
+      decoded.admin === true ||
+      decoded.role === 'manager' ||
+      decoded.manager === true);
+
   return {
     uid: decoded.uid,
     email: (decoded.email || '').toLowerCase(),
     emailVerified: Boolean(decoded.email_verified),
-    isSuperAdminClaim:
-      decoded.superAdmin === true || decoded.admin === true || decoded.role === 'admin',
-    isManagerClaim: decoded.role === 'manager' || decoded.manager === true,
-    canManageManagersClaim: decoded.canManageManagers === true,
+    isSuperAdminClaim,
+    isAdminClaim,
+    canManageAdminsClaim:
+      decoded.canManageAdmins === true || decoded.canManageManagers === true,
     idToken,
   };
 }
@@ -490,23 +511,26 @@ async function checkIsManagerOrAdmin(
   ]);
 
   const userFields = userDocRes.status === 200 ? userDocRes.doc?.fields : undefined;
-  const dbRole = userFields ? extractString(userFields.role) : '';
+  const dbRoleNormalized = userFields ? normalizeCanonicalRole(extractString(userFields.role)) : null;
   const accountStatus = userFields ? extractString(userFields.accountStatus) : '';
-  const dbCanManageManagers = userFields
-    ? extractBool(userFields.canManageManagers, false)
+  const dbCanManageAdmins = userFields
+    ? extractBool(
+        userFields.canManageAdmins,
+        extractBool(userFields.canManageManagers, false)
+      )
     : false;
 
-  const isSuperAdmin =
-    caller.isSuperAdminClaim || adminDocRes.status === 200 || dbRole === 'admin';
+  // Super Admin strictly requires BOTH verified Firebase Custom Claims AND /admins/{uid} doc
+  const isSuperAdmin = Boolean(caller.isSuperAdminClaim && adminDocRes.status === 200);
 
   if (accountStatus === 'suspended') {
     return {
       isAuthorized: false,
       isSuperAdmin,
-      isManager: false,
-      canManageManagers: false,
+      isAdmin: false,
+      canManageAdmins: false,
       accountStatus,
-      role: isSuperAdmin ? 'admin' : 'student',
+      role: isSuperAdmin ? 'super_admin' : dbRoleNormalized || 'student',
     };
   }
 
@@ -514,36 +538,36 @@ async function checkIsManagerOrAdmin(
     return {
       isAuthorized: true,
       isSuperAdmin: true,
-      isManager: false,
-      canManageManagers: true,
+      isAdmin: false,
+      canManageAdmins: true,
+      accountStatus: accountStatus || 'approved',
+      role: 'super_admin',
+    };
+  }
+
+  const isAdmin =
+    (caller.isAdminClaim || dbRoleNormalized === 'admin') &&
+    (!userFields || accountStatus === 'approved');
+
+  if (isAdmin) {
+    return {
+      isAuthorized: true,
+      isSuperAdmin: false,
+      isAdmin: true,
+      canManageAdmins: Boolean(caller.canManageAdminsClaim || dbCanManageAdmins),
       accountStatus: accountStatus || 'approved',
       role: 'admin',
     };
   }
 
-  const isManager =
-    (caller.isManagerClaim || dbRole === 'manager') &&
-    (!userFields || accountStatus === 'approved');
-
-  if (isManager) {
-    return {
-      isAuthorized: true,
-      isSuperAdmin: false,
-      isManager: true,
-      canManageManagers: Boolean(caller.canManageManagersClaim || dbCanManageManagers),
-      accountStatus: accountStatus || 'approved',
-      role: 'manager',
-    };
-  }
-
   const fallbackRole: CanonicalRole =
-    dbRole === 'teacher' ? 'teacher' : 'student';
+    dbRoleNormalized === 'teacher' ? 'teacher' : 'student';
 
   return {
     isAuthorized: false,
     isSuperAdmin: false,
-    isManager: false,
-    canManageManagers: false,
+    isAdmin: false,
+    canManageAdmins: false,
     accountStatus: accountStatus || 'pending',
     role: fallbackRole,
   };
@@ -623,7 +647,7 @@ function sanitizeChannelName(raw: string): string {
 }
 
 const VALID_COURSE_IDS = new Set(['noor-albayan', 'tuhfat-alatfal', 'tajweed-correction']);
-const VALID_ROLES = new Set(['student', 'teacher', 'manager', 'admin']);
+const VALID_ROLES = new Set(['student', 'teacher', 'admin', 'super_admin']);
 const VALID_STATUSES = new Set(['pending', 'approved', 'suspended']);
 const VALID_TEACHER_STATUSES = new Set([
   'pending_interview',
@@ -1195,20 +1219,6 @@ async function resolveAuthoritativeRoleForLogin(
   decodedClaims: Record<string, unknown>,
   idToken: string
 ): Promise<{ role: CanonicalRole; accountStatus: string }> {
-  if (
-    decodedClaims.superAdmin === true ||
-    decodedClaims.admin === true ||
-    decodedClaims.role === 'admin'
-  ) {
-    const userLookup = await fetchFirestoreDocWithUserToken(
-      `users/${encodeURIComponent(uid)}`,
-      idToken
-    ).catch(() => ({ status: 500, doc: null }));
-    const accountStatus =
-      userLookup.status === 200 ? extractString(userLookup.doc?.fields?.accountStatus) : 'approved';
-    return { role: 'admin', accountStatus: accountStatus || 'approved' };
-  }
-
   const [adminLookup, userLookup] = await Promise.all([
     fetchFirestoreDocWithUserToken(`admins/${encodeURIComponent(uid)}`, idToken).catch(() => ({
       status: 500,
@@ -1221,33 +1231,49 @@ async function resolveAuthoritativeRoleForLogin(
   ]);
 
   const userFields = userLookup.status === 200 ? userLookup.doc?.fields : undefined;
-  const dbRole = userFields ? extractString(userFields.role) : '';
+  const dbRoleNormalized = userFields ? normalizeCanonicalRole(extractString(userFields.role)) : null;
   const accountStatus = userFields ? extractString(userFields.accountStatus) : '';
 
-  if (adminLookup.status === 200 || dbRole === 'admin') {
+  const isSuperAdminClaim =
+    decodedClaims.role === 'super_admin' ||
+    decodedClaims.super_admin === true ||
+    decodedClaims.superAdmin === true;
+
+  if (isSuperAdminClaim && adminLookup.status === 200) {
+    return { role: 'super_admin', accountStatus: accountStatus || 'approved' };
+  }
+
+  if (
+    decodedClaims.role === 'admin' ||
+    decodedClaims.admin === true ||
+    decodedClaims.role === 'manager' ||
+    decodedClaims.manager === true ||
+    dbRoleNormalized === 'admin'
+  ) {
     return { role: 'admin', accountStatus: accountStatus || 'approved' };
   }
-  if (decodedClaims.role === 'manager' || decodedClaims.manager === true || dbRole === 'manager') {
-    return { role: 'manager', accountStatus: accountStatus || 'approved' };
-  }
-  if (decodedClaims.role === 'teacher' || decodedClaims.teacher === true || dbRole === 'teacher') {
+  if (
+    decodedClaims.role === 'teacher' ||
+    decodedClaims.teacher === true ||
+    dbRoleNormalized === 'teacher'
+  ) {
     return { role: 'teacher', accountStatus: accountStatus || 'pending' };
   }
   return { role: 'student', accountStatus: accountStatus || 'pending' };
 }
 
 async function checkFirstAdminInitialized(): Promise<boolean> {
-  const [bootstrapSnap, adminsSnap, adminUsersSnap] = await Promise.all([
+  const [bootstrapSnap, adminsSnap, superAdminUsersSnap] = await Promise.all([
     adminDb.collection('systemState').doc('adminBootstrap').get(),
     adminDb.collection('admins').limit(1).get(),
-    adminDb.collection('users').where('role', '==', 'admin').limit(1).get(),
+    adminDb.collection('users').where('role', '==', 'super_admin').limit(1).get(),
   ]);
   const bootData = bootstrapSnap.exists ? bootstrapSnap.data() : undefined;
   return Boolean(
     bootData?.completed === true ||
       bootData?.initialized === true ||
       !adminsSnap.empty ||
-      !adminUsersSnap.empty
+      !superAdminUsersSnap.empty
   );
 }
 
@@ -1257,7 +1283,7 @@ export function createApiApp(): express.Express {
   app.use(express.json({ limit: '32kb' }));
 
   // ------------------------------------------------------------------
-  // Secret First-Admin Bootstrap API (/secret-admin-setup)
+  // Secret First-Super-Admin Bootstrap API (/secret-admin-setup)
   // ------------------------------------------------------------------
   app.get('/api/secret-admin-setup/status', async (_req, res) => {
     try {
@@ -1281,6 +1307,7 @@ export function createApiApp(): express.Express {
         initialized,
         setupEnabled: !initialized && secretConfigured,
         secretConfigured,
+        ...(initialized ? { message: 'تم إغلاق مرحلة التأسيس، يرجى تسجيل الدخول.' } : {}),
       });
     } catch (err) {
       const mapped = handleAdminSdkError(err, 'secret_admin_setup.status.firestore_read');
@@ -1297,7 +1324,9 @@ export function createApiApp(): express.Express {
     const ip = getClientIp(req);
     const body = (req.body || {}) as Record<string, unknown>;
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const username = normalizeUsername(body.username);
     let lockAcquired = false;
+    let reservedUsernameLock: string | null = null;
     let createdAuthUid: string | null = null;
     const bootstrapRef = adminDb.collection('systemState').doc('adminBootstrap');
 
@@ -1343,7 +1372,14 @@ export function createApiApp(): express.Express {
         res.status(400).json({ code: 'INVALID_NAME', message: 'يرجى إدخال الاسم الكامل (حرفين على الأقل).' });
         return;
       }
-      if (!isValidEmail(email)) {
+      if (username && !isValidUsername(username)) {
+        res.status(400).json({
+          code: 'INVALID_USERNAME',
+          message: 'اسم المستخدم يجب أن يكون 3 إلى 40 حرفاً بالإنجليزية والأرقام أو (. _ -) فقط.',
+        });
+        return;
+      }
+      if (!isValidEmail(email) || email.endsWith('.local')) {
         res.status(400).json({ code: 'INVALID_EMAIL', message: 'يرجى إدخال بريد إلكتروني صحيح.' });
         return;
       }
@@ -1380,20 +1416,29 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      // Atomic Firestore transaction to prevent concurrent creation of two first admins
+      // Atomic Firestore transaction to prevent concurrent creation of two first Super Admins
       await adminDb.runTransaction(async (tx) => {
-        const [bootSnap, adminsSnap, adminUsersSnap] = await Promise.all([
+        const txReads: [
+          Promise<FirebaseFirestore.DocumentSnapshot>,
+          Promise<FirebaseFirestore.QuerySnapshot>,
+          Promise<FirebaseFirestore.QuerySnapshot>,
+          Promise<FirebaseFirestore.DocumentSnapshot | null>,
+          Promise<FirebaseFirestore.QuerySnapshot | null>
+        ] = [
           tx.get(bootstrapRef),
           tx.get(adminDb.collection('admins').limit(1)),
-          tx.get(adminDb.collection('users').where('role', '==', 'admin').limit(1)),
-        ]);
+          tx.get(adminDb.collection('users').where('role', '==', 'super_admin').limit(1)),
+          username ? tx.get(adminDb.collection('usernames').doc(username)) : Promise.resolve(null),
+          username ? tx.get(adminDb.collection('users').where('username', '==', username).limit(1)) : Promise.resolve(null),
+        ];
+        const [bootSnap, adminsSnap, superAdminUsersSnap, unameSnap, unameUsersSnap] = await Promise.all(txReads);
 
         const bootData = bootSnap.exists ? bootSnap.data() : undefined;
         if (
           bootData?.completed === true ||
           bootData?.initialized === true ||
           !adminsSnap.empty ||
-          !adminUsersSnap.empty
+          !superAdminUsersSnap.empty
         ) {
           throw Object.assign(new Error('تم إغلاق مرحلة التأسيس، يرجى تسجيل الدخول.'), {
             statusCode: 409,
@@ -1414,16 +1459,36 @@ export function createApiApp(): express.Express {
           }
         }
 
+        if (username && ((unameSnap && unameSnap.exists) || (unameUsersSnap && !unameUsersSnap.empty))) {
+          throw Object.assign(new Error('اسم المستخدم مسجل مسبقاً؛ يرجى اختيار اسم مستخدم آخر.'), {
+            statusCode: 409,
+            code: 'USERNAME_ALREADY_EXISTS',
+          });
+        }
+
         tx.set(bootstrapRef, {
           status: 'in_progress',
           initialized: false,
           completed: false,
           claimedByEmail: email,
+          ...(username ? { claimedUsername: username } : {}),
           claimedAtMs: Date.now(),
           claimedAt: FieldValue.serverTimestamp(),
         });
+
+        if (username) {
+          tx.set(adminDb.collection('usernames').doc(username), {
+            username,
+            email,
+            role: 'super_admin',
+            status: 'reserved_bootstrap',
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
       });
       lockAcquired = true;
+      reservedUsernameLock = username || null;
 
       const createdUser = await adminAuth.createUser({
         email,
@@ -1435,10 +1500,10 @@ export function createApiApp(): express.Express {
       createdAuthUid = createdUser.uid;
 
       await adminAuth.setCustomUserClaims(createdUser.uid, {
-        role: 'admin',
-        admin: true,
+        role: 'super_admin',
+        super_admin: true,
         superAdmin: true,
-        canManageManagers: true,
+        canManageAdmins: true,
       });
 
       const batch = adminDb.batch();
@@ -1452,6 +1517,7 @@ export function createApiApp(): express.Express {
         completed: true,
         adminUid: createdUser.uid,
         adminEmail: email,
+        ...(username ? { adminUsername: username } : {}),
         completedAt: FieldValue.serverTimestamp(),
       });
 
@@ -1464,19 +1530,32 @@ export function createApiApp(): express.Express {
       batch.set(userRef, {
         uid: createdUser.uid,
         displayName: fullName,
-        role: 'admin',
+        ...(username ? { username } : {}),
+        role: 'super_admin',
         accountStatus: 'approved',
-        canManageManagers: true,
+        canManageAdmins: true,
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
       });
 
       batch.set(privateRef, {
         uid: createdUser.uid,
+        ...(username ? { username } : {}),
         email,
         phone: '0100000000',
         updatedAt: FieldValue.serverTimestamp(),
       });
+
+      if (username) {
+        batch.set(adminDb.collection('usernames').doc(username), {
+          username,
+          uid: createdUser.uid,
+          email,
+          role: 'super_admin',
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
 
       batch.set(adminDb.collection('auditLogs').doc(`boot_${Date.now()}_${createdUser.uid.slice(0, 8)}`), {
         actorUid: createdUser.uid,
@@ -1484,26 +1563,31 @@ export function createApiApp(): express.Express {
         actionType: 'secret_admin_bootstrap',
         targetCollection: 'admins',
         targetId: createdUser.uid,
-        summary: `تأسيس أول مدير في النظام وإغلاق مرحلة التأسيس: ${fullName} (${email})`,
+        summary: `تأسيس أول مدير عام للنظام (Super Admin) وإغلاق مرحلة التأسيس: ${fullName} (${email})`,
         createdAt: FieldValue.serverTimestamp(),
       });
 
       await batch.commit();
       createdAuthUid = null;
       lockAcquired = false;
+      reservedUsernameLock = null;
       clearFailedAttempts('secret_setup', ip, email || 'bootstrap');
 
       res.status(201).json({
         ok: true,
         uid: createdUser.uid,
         email,
+        ...(username ? { username } : {}),
         displayName: fullName,
-        role: 'admin',
-        message: 'تم إنشاء أول حساب مدير بنجاح وإغلاق صفحة التأسيس نهائياً.',
+        role: 'super_admin',
+        message: 'تم إنشاء أول حساب مدير عام (Super Admin) بنجاح وإغلاق صفحة التأسيس نهائياً.',
       });
     } catch (err) {
       if (createdAuthUid) {
         await adminAuth.deleteUser(createdAuthUid).catch(() => {});
+      }
+      if (reservedUsernameLock) {
+        await adminDb.collection('usernames').doc(reservedUsernameLock).delete().catch(() => {});
       }
       if (lockAcquired) {
         await bootstrapRef.delete().catch(() => {});
@@ -1618,7 +1702,7 @@ export function createApiApp(): express.Express {
         email: caller.email,
         role: caller.role,
         isSuperAdmin: caller.isSuperAdmin,
-        canManageManagers: caller.canManageManagers,
+        canManageAdmins: caller.canManageAdmins,
       });
     } catch (err) {
       const status = (err as { statusCode?: number }).statusCode || 401;
@@ -1954,9 +2038,9 @@ export function createApiApp(): express.Express {
         roleInLesson: isTeacherUser
           ? 'teacher'
           : roleCtx.isSuperAdmin
+          ? 'super_admin'
+          : roleCtx.isAdmin
           ? 'admin'
-          : roleCtx.isManager
-          ? 'manager'
           : 'student',
         expiresAt: new Date(Date.now() + ttlSeconds * 1000).toISOString(),
         usage,
@@ -2049,7 +2133,7 @@ export function createApiApp(): express.Express {
   });
 
   // ------------------------------------------------------------------
-  // Protected Manager/Super-Admin Account Management & Invitations APIs
+  // Protected Admin/Super-Admin Account Management & Invitations APIs
   // ------------------------------------------------------------------
   app.get('/api/admin/accounts', async (req, res) => {
     try {
@@ -2115,16 +2199,19 @@ export function createApiApp(): express.Express {
           const tData = teacherMap.get(uid);
           const claims = authUser?.customClaims || {};
           const isSuperAdmin = Boolean(
-            adminMarkerSet.has(uid) ||
-              claims.superAdmin === true ||
-              claims.admin === true ||
-              claims.role === 'admin' ||
-              prof?.role === 'admin'
+            adminMarkerSet.has(uid) &&
+              (claims.role === 'super_admin' ||
+                claims.super_admin === true ||
+                claims.superAdmin === true)
           );
+          const profRoleNormalized = normalizeCanonicalRole(prof?.role);
           const claimRole: CanonicalRole | null = isSuperAdmin
+            ? 'super_admin'
+            : claims.role === 'admin' ||
+              claims.admin === true ||
+              claims.role === 'manager' ||
+              claims.manager === true
             ? 'admin'
-            : claims.role === 'manager' || claims.manager === true
-            ? 'manager'
             : claims.role === 'teacher' || claims.teacher === true
             ? 'teacher'
             : claims.role === 'student'
@@ -2132,13 +2219,13 @@ export function createApiApp(): express.Express {
             : null;
 
           const role: CanonicalRole = isSuperAdmin
-            ? 'admin'
-            : VALID_ROLES.has(String(prof?.role || ''))
-            ? (prof?.role as CanonicalRole)
+            ? 'super_admin'
+            : profRoleNormalized && profRoleNormalized !== 'super_admin'
+            ? profRoleNormalized
             : claimRole || 'student';
           const accountStatus =
             (prof?.accountStatus as string) ||
-            (role === 'admin' || role === 'manager' ? 'approved' : 'pending');
+            (role === 'super_admin' || role === 'admin' ? 'approved' : 'pending');
           const displayName = String(
             prof?.displayName || authUser?.displayName || authUser?.email?.split('@')[0] || 'مستخدم'
           );
@@ -2148,8 +2235,12 @@ export function createApiApp(): express.Express {
               .toLowerCase() || undefined;
           const email = String(priv?.email || authUser?.email || tData?.email || '');
           const phone = String(priv?.phone || tData?.phone || '');
-          const canManageManagers = Boolean(
-            isSuperAdmin || prof?.canManageManagers === true || claims.canManageManagers === true
+          const canManageAdmins = Boolean(
+            isSuperAdmin ||
+              prof?.canManageAdmins === true ||
+              prof?.canManageManagers === true ||
+              claims.canManageAdmins === true ||
+              claims.canManageManagers === true
           );
 
           return {
@@ -2161,7 +2252,7 @@ export function createApiApp(): express.Express {
             role,
             claimRole,
             isSuperAdmin,
-            canManageManagers,
+            canManageAdmins,
             accountStatus: VALID_STATUSES.has(accountStatus) ? accountStatus : 'pending',
             emailVerified: Boolean(authUser?.emailVerified),
             disabled: Boolean(authUser?.disabled),
@@ -2183,12 +2274,12 @@ export function createApiApp(): express.Express {
           };
         })
         .filter((item) => {
-          // Ordinary managers cannot view or tamper with Super Admin accounts
+          // Ordinary admins cannot view or tamper with Super Admin accounts
           if (!caller.isSuperAdmin && item.isSuperAdmin) {
             return false;
           }
           if (roleFilter === 'staff') {
-            if (item.role !== 'admin' && item.role !== 'manager' && item.role !== 'teacher') {
+            if (item.role !== 'super_admin' && item.role !== 'admin' && item.role !== 'teacher') {
               return false;
             }
           } else if (roleFilter !== 'all' && item.role !== roleFilter) {
@@ -2219,42 +2310,48 @@ export function createApiApp(): express.Express {
     }
   });
 
-  // Method A: Direct account provisioning (admin by Super Admin; manager/teacher by authorized staff)
+  // Method A: Direct account provisioning (admin or teacher; super_admin creation strictly blocked here)
   app.post('/api/admin/accounts', async (req, res) => {
     let createdAuthUid: string | null = null;
+    let reservedUsername: string | null = null;
     try {
       const caller = await requireManagerOrAdminCaller(req);
       const body = (req.body || {}) as Record<string, unknown>;
 
-      const role = typeof body.role === 'string' ? body.role.trim() : '';
-      if (role === 'admin' && !caller.isSuperAdmin) {
+      const rawRole = typeof body.role === 'string' ? body.role.trim() : '';
+      if (rawRole === 'super_admin') {
         res.status(403).json({
           code: 'SUPER_ADMIN_IMMUTABLE',
-          message: 'صلاحيات المدير العام (Admin) محمية ولا يمكن إنشاؤها إلا من خلال مدير عام للنظام.',
+          message: 'لا يمكن إنشاء حساب مدير عام (Super Admin) إلا عبر مرحلة التأسيس الأولى.',
         });
         return;
       }
-      if (role !== 'teacher' && role !== 'manager' && role !== 'admin') {
+      const role = rawRole === 'manager' ? 'admin' : rawRole;
+      if (role !== 'teacher' && role !== 'admin') {
         res.status(400).json({
           code: 'INVALID_ROLE',
-          message: 'يسمح فقط بإنشاء حسابات معلم (teacher) أو مدير (manager/admin) من لوحة الإدارة.',
+          message: 'يسمح فقط بإنشاء حسابات معلم (teacher) أو مدير (admin) من لوحة الإدارة.',
         });
         return;
       }
 
-      if (role === 'manager' && !caller.isSuperAdmin && !caller.canManageManagers) {
+      if (role === 'admin' && !caller.isSuperAdmin && !caller.canManageAdmins) {
         res.status(403).json({
-          code: 'MANAGER_PERMISSION_REQUIRED',
-          message: 'إنشاء حساب مدير جديد يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
+          code: 'ADMIN_PERMISSION_REQUIRED',
+          message: 'إنشاء حساب مدير جديد يتطلب تفويضاً صريحاً أو صلاحية المدير العام (Super Admin).',
         });
         return;
       }
 
-      const grantCanManageManagers = role === 'admin' ? true : body.canManageManagers === true;
-      if (role === 'manager' && grantCanManageManagers && !caller.isSuperAdmin) {
+      const requestedCanManageAdmins =
+        typeof body.canManageAdmins === 'boolean'
+          ? body.canManageAdmins
+          : body.canManageManagers === true;
+      const grantCanManageAdmins = role === 'admin' ? Boolean(requestedCanManageAdmins) : false;
+      if (role === 'admin' && grantCanManageAdmins && !caller.isSuperAdmin) {
         res.status(403).json({
           code: 'SUPER_ADMIN_ONLY',
-          message: 'تفويض صلاحية إدارة المديرين مقتصر على المدير العام للنظام فقط.',
+          message: 'تفويض صلاحية إدارة المديرين مقتصر على المدير العام للنظام (Super Admin) فقط.',
         });
         return;
       }
@@ -2357,18 +2454,28 @@ export function createApiApp(): express.Express {
       }
 
       if (rawUsername) {
-        const [existingUsernameSnap, existingUserByNameSnap] = await Promise.all([
-          adminDb.collection('usernames').doc(rawUsername).get(),
-          adminDb.collection('users').where('username', '==', rawUsername).limit(1).get(),
-        ]);
-
-        if (existingUsernameSnap.exists || !existingUserByNameSnap.empty) {
-          res.status(409).json({
-            code: 'USERNAME_ALREADY_EXISTS',
-            message: 'اسم المستخدم مسجل مسبقاً؛ يرجى اختيار اسم مستخدم آخر.',
+        await adminDb.runTransaction(async (tx) => {
+          const unameRef = adminDb.collection('usernames').doc(rawUsername);
+          const [existingUsernameSnap, existingUserByNameSnap] = await Promise.all([
+            tx.get(unameRef),
+            tx.get(adminDb.collection('users').where('username', '==', rawUsername).limit(1)),
+          ]);
+          if (existingUsernameSnap.exists || !existingUserByNameSnap.empty) {
+            throw Object.assign(
+              new Error('اسم المستخدم مسجل مسبقاً؛ يرجى اختيار اسم مستخدم آخر.'),
+              { statusCode: 409, code: 'USERNAME_ALREADY_EXISTS' }
+            );
+          }
+          tx.set(unameRef, {
+            username: rawUsername,
+            email,
+            role,
+            status: 'reserved_pending',
+            createdAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
           });
-          return;
-        }
+        });
+        reservedUsername = rawUsername;
       }
 
       const createdUser = await adminAuth.createUser({
@@ -2382,10 +2489,19 @@ export function createApiApp(): express.Express {
 
       const claims =
         role === 'admin'
-          ? { role: 'admin', admin: true, superAdmin: true, canManageManagers: true }
-          : role === 'manager'
-          ? { role: 'manager', manager: true, canManageManagers: Boolean(grantCanManageManagers) }
-          : { role: 'teacher', teacher: true };
+          ? {
+              role: 'admin',
+              admin: true,
+              super_admin: false,
+              superAdmin: false,
+              canManageAdmins: grantCanManageAdmins,
+            }
+          : {
+              role: 'teacher',
+              teacher: true,
+              super_admin: false,
+              superAdmin: false,
+            };
       await adminAuth.setCustomUserClaims(createdUser.uid, claims);
 
       let passwordSetupLink: string | undefined;
@@ -2400,7 +2516,7 @@ export function createApiApp(): express.Express {
       }
 
       const accountStatus: 'pending' | 'approved' =
-        role === 'admin' || role === 'manager' ? 'approved' : requiresApproval ? 'pending' : 'approved';
+        role === 'admin' ? 'approved' : requiresApproval ? 'pending' : 'approved';
 
       const batch = adminDb.batch();
       const userRef = adminDb.collection('users').doc(createdUser.uid);
@@ -2415,8 +2531,8 @@ export function createApiApp(): express.Express {
         updatedAt: FieldValue.serverTimestamp(),
       };
       if (rawUsername) userDoc.username = rawUsername;
-      if (role === 'manager' || role === 'admin') {
-        userDoc.canManageManagers = Boolean(grantCanManageManagers);
+      if (role === 'admin') {
+        userDoc.canManageAdmins = grantCanManageAdmins;
       }
       batch.set(userRef, userDoc);
 
@@ -2427,14 +2543,6 @@ export function createApiApp(): express.Express {
         phone,
         updatedAt: FieldValue.serverTimestamp(),
       });
-
-      if (role === 'admin') {
-        batch.set(adminDb.collection('admins').doc(createdUser.uid), {
-          uid: createdUser.uid,
-          email,
-          grantedAt: FieldValue.serverTimestamp(),
-        });
-      }
 
       if (rawUsername) {
         batch.set(adminDb.collection('usernames').doc(rawUsername), {
@@ -2469,22 +2577,18 @@ export function createApiApp(): express.Express {
       batch.set(adminDb.collection('auditLogs').doc(auditId), {
         actorUid: caller.uid,
         actorEmail: caller.email || 'admin@academy',
-        actionType:
-          role === 'admin'
-            ? 'admin_create_admin'
-            : role === 'manager'
-            ? 'admin_create_manager'
-            : 'admin_create_teacher',
+        actionType: role === 'admin' ? 'admin_create_admin' : 'admin_create_teacher',
         targetCollection: 'users',
         targetId: createdUser.uid,
         summary: `إنشاء حساب ${
-          role === 'admin' ? 'مدير نظام' : role === 'manager' ? 'مدير أكاديمية' : 'معلم'
+          role === 'admin' ? 'مدير (Admin)' : 'معلم'
         }: ${fullName} (${email}) — الحالة: ${accountStatus}`,
         createdAt: FieldValue.serverTimestamp(),
       });
 
       await batch.commit();
       createdAuthUid = null;
+      reservedUsername = null;
 
       res.status(201).json({
         account: {
@@ -2495,8 +2599,8 @@ export function createApiApp(): express.Express {
           phone,
           role,
           claimRole: role,
-          isSuperAdmin: role === 'admin',
-          canManageManagers: role === 'admin' || (role === 'manager' && Boolean(grantCanManageManagers)),
+          isSuperAdmin: false,
+          canManageAdmins: role === 'admin' && grantCanManageAdmins,
           accountStatus,
           emailVerified: true,
           disabled: false,
@@ -2509,6 +2613,9 @@ export function createApiApp(): express.Express {
     } catch (err) {
       if (createdAuthUid) {
         await adminAuth.deleteUser(createdAuthUid).catch(() => {});
+      }
+      if (reservedUsername) {
+        await adminDb.collection('usernames').doc(reservedUsername).delete().catch(() => {});
       }
       const explicitStatus = (err as { statusCode?: number }).statusCode;
       if (explicitStatus) {
@@ -2540,22 +2647,32 @@ export function createApiApp(): express.Express {
       const prof = userSnap.data() || {};
       const claims = targetAuth.customClaims || {};
       const targetIsSuperAdmin = Boolean(
-        adminSnap.exists || claims.superAdmin === true || claims.admin === true || claims.role === 'admin' || prof.role === 'admin'
+        adminSnap.exists ||
+          claims.role === 'super_admin' ||
+          claims.super_admin === true ||
+          claims.superAdmin === true ||
+          prof.role === 'super_admin'
       );
-      const targetIsManager = Boolean(
-        !targetIsSuperAdmin && (prof.role === 'manager' || claims.role === 'manager' || claims.manager === true)
+      const profRoleNormalized = normalizeCanonicalRole(prof.role);
+      const targetIsAdmin = Boolean(
+        !targetIsSuperAdmin &&
+          (profRoleNormalized === 'admin' ||
+            claims.role === 'admin' ||
+            claims.admin === true ||
+            claims.role === 'manager' ||
+            claims.manager === true)
       );
 
       if (targetIsSuperAdmin && !caller.isSuperAdmin) {
         res.status(403).json({
           code: 'SUPER_ADMIN_PROTECTED',
-          message: 'لا يمكن لمدير عادي إدارة حساب المدير العام للنظام.',
+          message: 'لا يمكن لمدير عادي إدارة حساب المدير العام للنظام (Super Admin).',
         });
         return;
       }
-      if (targetIsManager && targetUid !== caller.uid && !caller.isSuperAdmin && !caller.canManageManagers) {
+      if (targetIsAdmin && targetUid !== caller.uid && !caller.isSuperAdmin && !caller.canManageAdmins) {
         res.status(403).json({
-          code: 'MANAGER_PERMISSION_REQUIRED',
+          code: 'ADMIN_PERMISSION_REQUIRED',
           message: 'إدارة حسابات المديرين تتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
         });
         return;
@@ -2634,10 +2751,10 @@ export function createApiApp(): express.Express {
 
       const targetIsSuperAdmin = Boolean(
         adminSnap.exists ||
-          existingProfile.role === 'admin' ||
-          currentClaims.superAdmin === true ||
-          currentClaims.admin === true ||
-          currentClaims.role === 'admin'
+          existingProfile.role === 'super_admin' ||
+          currentClaims.role === 'super_admin' ||
+          currentClaims.super_admin === true ||
+          currentClaims.superAdmin === true
       );
 
       if (targetIsSuperAdmin && !caller.isSuperAdmin) {
@@ -2648,44 +2765,49 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      const existingProfRole = normalizeCanonicalRole(existingProfile.role);
       const existingRole: CanonicalRole = targetIsSuperAdmin
+        ? 'super_admin'
+        : existingProfRole && existingProfRole !== 'super_admin'
+        ? existingProfRole
+        : currentClaims.role === 'admin' ||
+          currentClaims.admin === true ||
+          currentClaims.role === 'manager' ||
+          currentClaims.manager === true
         ? 'admin'
-        : VALID_ROLES.has(String(existingProfile.role || ''))
-        ? (existingProfile.role as CanonicalRole)
-        : currentClaims.role === 'manager' || currentClaims.manager === true
-        ? 'manager'
         : currentClaims.role === 'teacher' || currentClaims.teacher === true
         ? 'teacher'
         : 'student';
 
       if (
-        existingRole === 'manager' &&
+        existingRole === 'admin' &&
+        !targetIsSuperAdmin &&
         targetUid !== caller.uid &&
         !caller.isSuperAdmin &&
-        !caller.canManageManagers
+        !caller.canManageAdmins
       ) {
         res.status(403).json({
-          code: 'MANAGER_PERMISSION_REQUIRED',
+          code: 'ADMIN_PERMISSION_REQUIRED',
           message: 'تعديل حساب مدير آخر يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
         });
         return;
       }
 
-      const requestedRole =
-        typeof body.role === 'string' && VALID_ROLES.has(body.role.trim())
-          ? (body.role.trim() as CanonicalRole)
-          : existingRole;
+      const rawRequestedRole = typeof body.role === 'string' ? body.role.trim() : '';
+      const requestedRole = rawRequestedRole
+        ? normalizeCanonicalRole(rawRequestedRole) || existingRole
+        : existingRole;
 
-      // Never assign Super Admin ('admin') via ordinary account editing API
-      if (requestedRole === 'admin' && !targetIsSuperAdmin) {
+      // Never assign Super Admin via ordinary account editing API
+      if (requestedRole === 'super_admin' && !targetIsSuperAdmin) {
         res.status(403).json({
           code: 'SUPER_ADMIN_IMMUTABLE',
-          message: 'لا يمكن ترقية أي حساب إلى المدير العام للنظام عبر لوحة الإدارة.',
+          message: 'لا يمكن ترقية أي حساب إلى المدير العام للنظام (Super Admin) عبر لوحة الإدارة.',
         });
         return;
       }
 
-      if (targetIsSuperAdmin && requestedRole !== 'admin') {
+      if (targetIsSuperAdmin && requestedRole !== 'super_admin') {
         res.status(403).json({
           code: 'SUPER_ADMIN_IMMUTABLE',
           message: 'صلاحية المدير العام محفوظة ولا يمكن سحبها عبر هذه الواجهة.',
@@ -2696,22 +2818,33 @@ export function createApiApp(): express.Express {
       const nextRole: CanonicalRole = requestedRole;
 
       if (
-        (nextRole === 'manager' && existingRole !== 'manager') &&
+        nextRole === 'admin' &&
+        existingRole !== 'admin' &&
         !caller.isSuperAdmin &&
-        !caller.canManageManagers
+        !caller.canManageAdmins
       ) {
         res.status(403).json({
-          code: 'MANAGER_PERMISSION_REQUIRED',
+          code: 'ADMIN_PERMISSION_REQUIRED',
           message: 'منح دور المدير يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
         });
         return;
       }
 
-      const existingCanManageManagers = Boolean(
-        existingProfile.canManageManagers === true || currentClaims.canManageManagers === true
+      const existingCanManageAdmins = Boolean(
+        existingProfile.canManageAdmins === true ||
+          existingProfile.canManageManagers === true ||
+          currentClaims.canManageAdmins === true ||
+          currentClaims.canManageManagers === true
       );
-      let nextCanManageManagers = existingCanManageManagers;
-      if (typeof body.canManageManagers === 'boolean') {
+      const requestedCanManageFlag =
+        typeof body.canManageAdmins === 'boolean'
+          ? body.canManageAdmins
+          : typeof body.canManageManagers === 'boolean'
+          ? body.canManageManagers
+          : undefined;
+
+      let nextCanManageAdmins = existingCanManageAdmins;
+      if (typeof requestedCanManageFlag === 'boolean') {
         if (!caller.isSuperAdmin) {
           res.status(403).json({
             code: 'SUPER_ADMIN_ONLY',
@@ -2719,12 +2852,16 @@ export function createApiApp(): express.Express {
           });
           return;
         }
-        nextCanManageManagers =
-          nextRole === 'admin' ? true : nextRole === 'manager' ? body.canManageManagers : false;
-      } else if (nextRole === 'admin') {
-        nextCanManageManagers = true;
-      } else if (nextRole !== 'manager') {
-        nextCanManageManagers = false;
+        nextCanManageAdmins =
+          nextRole === 'super_admin'
+            ? true
+            : nextRole === 'admin'
+            ? requestedCanManageFlag
+            : false;
+      } else if (nextRole === 'super_admin') {
+        nextCanManageAdmins = true;
+      } else if (nextRole !== 'admin') {
+        nextCanManageAdmins = false;
       }
 
       const nextAccountStatus =
@@ -2762,17 +2899,7 @@ export function createApiApp(): express.Express {
           });
           return;
         }
-        if (candidateUsername !== oldUsername) {
-          const unameSnap = await adminDb.collection('usernames').doc(candidateUsername).get();
-          if (unameSnap.exists && String(unameSnap.data()?.uid || '') !== targetUid) {
-            res.status(409).json({
-              code: 'USERNAME_ALREADY_EXISTS',
-              message: 'اسم المستخدم الجديد مستخدم بالفعل لحساب آخر.',
-            });
-            return;
-          }
-          nextUsername = candidateUsername;
-        }
+        nextUsername = candidateUsername;
       }
 
       const currentEmail = String(authRecord.email || existingPriv.email || '').toLowerCase();
@@ -2796,13 +2923,49 @@ export function createApiApp(): express.Express {
           : String(existingPriv.phone || existingTeacher?.phone || '0100000000');
 
       const nextClaims =
-        nextRole === 'admin'
-          ? { role: 'admin', admin: true, superAdmin: true, canManageManagers: true }
-          : nextRole === 'manager'
-          ? { role: 'manager', manager: true, canManageManagers: nextCanManageManagers }
+        nextRole === 'super_admin'
+          ? { role: 'super_admin', super_admin: true, superAdmin: true, canManageAdmins: true }
+          : nextRole === 'admin'
+          ? {
+              role: 'admin',
+              admin: true,
+              super_admin: false,
+              superAdmin: false,
+              canManageAdmins: nextCanManageAdmins,
+            }
           : nextRole === 'teacher'
-          ? { role: 'teacher', teacher: true }
-          : { role: 'student' };
+          ? { role: 'teacher', teacher: true, super_admin: false, superAdmin: false }
+          : { role: 'student', super_admin: false, superAdmin: false };
+
+      if (nextUsername && nextUsername !== oldUsername) {
+        await adminDb.runTransaction(async (tx) => {
+          const unameRef = adminDb.collection('usernames').doc(nextUsername);
+          const [unameSnap, unameUsersSnap] = await Promise.all([
+            tx.get(unameRef),
+            tx.get(adminDb.collection('users').where('username', '==', nextUsername).limit(1)),
+          ]);
+          const ownerDoc = unameUsersSnap.docs[0];
+          if (
+            (unameSnap.exists && String(unameSnap.data()?.uid || '') !== targetUid) ||
+            (ownerDoc && ownerDoc.id !== targetUid)
+          ) {
+            throw Object.assign(
+              new Error('اسم المستخدم الجديد مستخدم بالفعل لحساب آخر.'),
+              { statusCode: 409, code: 'USERNAME_ALREADY_EXISTS' }
+            );
+          }
+          if (oldUsername) {
+            tx.delete(adminDb.collection('usernames').doc(oldUsername));
+          }
+          tx.set(unameRef, {
+            username: nextUsername,
+            uid: targetUid,
+            email: nextEmail,
+            role: nextRole,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        });
+      }
 
       await adminAuth.setCustomUserClaims(targetUid, nextClaims);
       await adminAuth.updateUser(targetUid, {
@@ -2822,8 +2985,8 @@ export function createApiApp(): express.Express {
         updatedAt: FieldValue.serverTimestamp(),
       };
       if (nextUsername) nextUserDoc.username = nextUsername;
-      if (nextRole === 'manager' || nextRole === 'admin') {
-        nextUserDoc.canManageManagers = nextRole === 'admin' ? true : nextCanManageManagers;
+      if (nextRole === 'admin' || nextRole === 'super_admin') {
+        nextUserDoc.canManageAdmins = nextRole === 'super_admin' ? true : nextCanManageAdmins;
       }
       batch.set(userRef, nextUserDoc, { merge: false });
 
@@ -2838,9 +3001,6 @@ export function createApiApp(): express.Express {
       };
       batch.set(privateRef, nextPrivDoc, { merge: false });
 
-      if (oldUsername && nextUsername && oldUsername !== nextUsername) {
-        batch.delete(adminDb.collection('usernames').doc(oldUsername));
-      }
       if (nextUsername) {
         batch.set(
           adminDb.collection('usernames').doc(nextUsername),
@@ -2855,7 +3015,7 @@ export function createApiApp(): express.Express {
         );
       }
 
-      if (nextRole === 'admin') {
+      if (nextRole === 'super_admin') {
         batch.set(
           adminRef,
           {
@@ -2947,7 +3107,7 @@ export function createApiApp(): express.Express {
           role: nextRole,
           claimRole: nextRole,
           isSuperAdmin: targetIsSuperAdmin,
-          canManageManagers: nextRole === 'admin' ? true : nextCanManageManagers,
+          canManageAdmins: nextRole === 'super_admin' ? true : nextCanManageAdmins,
           accountStatus: nextAccountStatus,
           emailVerified: authRecord.emailVerified,
           disabled: nextAccountStatus === 'suspended',
@@ -3020,10 +3180,20 @@ export function createApiApp(): express.Express {
       const prof = userSnap.data() || {};
       const claims = targetAuth.customClaims || {};
       const targetIsSuperAdmin = Boolean(
-        adminSnap.exists || prof.role === 'admin' || claims.superAdmin === true || claims.admin === true || claims.role === 'admin'
+        adminSnap.exists ||
+          prof.role === 'super_admin' ||
+          claims.role === 'super_admin' ||
+          claims.super_admin === true ||
+          claims.superAdmin === true
       );
-      const targetIsManager = Boolean(
-        !targetIsSuperAdmin && (prof.role === 'manager' || claims.role === 'manager' || claims.manager === true)
+      const profRoleNormalized = normalizeCanonicalRole(prof.role);
+      const targetIsAdmin = Boolean(
+        !targetIsSuperAdmin &&
+          (profRoleNormalized === 'admin' ||
+            claims.role === 'admin' ||
+            claims.admin === true ||
+            claims.role === 'manager' ||
+            claims.manager === true)
       );
 
       if (targetIsSuperAdmin && !caller.isSuperAdmin) {
@@ -3033,9 +3203,9 @@ export function createApiApp(): express.Express {
         });
         return;
       }
-      if (targetIsManager && targetUid !== caller.uid && !caller.isSuperAdmin && !caller.canManageManagers) {
+      if (targetIsAdmin && targetUid !== caller.uid && !caller.isSuperAdmin && !caller.canManageAdmins) {
         res.status(403).json({
-          code: 'MANAGER_PERMISSION_REQUIRED',
+          code: 'ADMIN_PERMISSION_REQUIRED',
           message: 'تغيير كلمة مرور مدير آخر يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
         });
         return;
@@ -3102,14 +3272,19 @@ export function createApiApp(): express.Express {
       const privData = privSnap.data() || {};
       const claims = authRecord?.customClaims || {};
       const targetIsSuperAdmin =
-        profileData.role === 'admin' ||
+        profileData.role === 'super_admin' ||
         adminSnap.exists ||
-        claims.superAdmin === true ||
-        claims.admin === true ||
-        claims.role === 'admin';
-      const targetIsManager =
+        claims.role === 'super_admin' ||
+        claims.super_admin === true ||
+        claims.superAdmin === true;
+      const profRoleNormalized = normalizeCanonicalRole(profileData.role);
+      const targetIsAdmin =
         !targetIsSuperAdmin &&
-        (profileData.role === 'manager' || claims.role === 'manager' || claims.manager === true);
+        (profRoleNormalized === 'admin' ||
+          claims.role === 'admin' ||
+          claims.admin === true ||
+          claims.role === 'manager' ||
+          claims.manager === true);
 
       if (targetIsSuperAdmin && !caller.isSuperAdmin) {
         res.status(403).json({
@@ -3119,9 +3294,9 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      if (targetIsManager && !caller.isSuperAdmin && !caller.canManageManagers) {
+      if (targetIsAdmin && !caller.isSuperAdmin && !caller.canManageAdmins) {
         res.status(403).json({
-          code: 'MANAGER_PERMISSION_REQUIRED',
+          code: 'ADMIN_PERMISSION_REQUIRED',
           message: 'حذف حساب مدير آخر يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
         });
         return;
@@ -3206,7 +3381,7 @@ export function createApiApp(): express.Express {
   });
 
   // ------------------------------------------------------------------
-  // Method B: Single-Use Expiring Invitation System (Teacher & Authorized Manager)
+  // Method B: Single-Use Expiring Invitation System (Teacher & Admin)
   // ------------------------------------------------------------------
   app.get('/api/admin/invitations', async (req, res) => {
     try {
@@ -3225,12 +3400,14 @@ export function createApiApp(): express.Express {
           const expired = Date.parse(expiresAtIso) <= nowMs;
           const rawStatus = String(data.status || 'pending');
           const status = rawStatus === 'pending' && expired ? 'expired' : rawStatus;
+          const invRole: 'teacher' | 'admin' =
+            data.role === 'admin' || data.role === 'manager' ? 'admin' : 'teacher';
           return {
             id: d.id,
             email: String(data.email || ''),
             fullName: String(data.fullName || ''),
-            role: data.role === 'manager' ? 'manager' : 'teacher',
-            canManageManagers: Boolean(data.canManageManagers === true),
+            role: invRole,
+            canManageAdmins: Boolean(data.canManageAdmins === true || data.canManageManagers === true),
             status,
             expiresAt: expiresAtIso,
             createdAt: serializeTimestamp(data.createdAt),
@@ -3240,7 +3417,7 @@ export function createApiApp(): express.Express {
           };
         })
         .filter((inv) => {
-          if (inv.role === 'manager' && !caller.isSuperAdmin && !caller.canManageManagers) {
+          if (inv.role === 'admin' && !caller.isSuperAdmin && !caller.canManageAdmins) {
             return false;
           }
           return true;
@@ -3268,32 +3445,36 @@ export function createApiApp(): express.Express {
 
       const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
       const fullName = clampText(body.fullName, 2, 100);
-      const role = typeof body.role === 'string' ? body.role.trim() : '';
+      const rawRole = typeof body.role === 'string' ? body.role.trim() : '';
 
-      if (role === 'admin') {
+      if (rawRole === 'super_admin') {
         res.status(403).json({
           code: 'SUPER_ADMIN_IMMUTABLE',
           message: 'لا يمكن إرسال دعوة بصلاحية المدير العام (Super Admin).',
         });
         return;
       }
-      if (role !== 'teacher' && role !== 'manager') {
+      const role = rawRole === 'manager' ? 'admin' : rawRole;
+      if (role !== 'teacher' && role !== 'admin') {
         res.status(400).json({
           code: 'INVALID_ROLE',
-          message: 'الدعوات المصرح بها تقتصر على دور معلم (teacher) أو مدير (manager) فقط.',
+          message: 'الدعوات المصرح بها تقتصر على دور معلم (teacher) أو مدير (admin) فقط.',
         });
         return;
       }
-      if (role === 'manager' && !caller.isSuperAdmin && !caller.canManageManagers) {
+      if (role === 'admin' && !caller.isSuperAdmin && !caller.canManageAdmins) {
         res.status(403).json({
-          code: 'MANAGER_PERMISSION_REQUIRED',
+          code: 'ADMIN_PERMISSION_REQUIRED',
           message: 'إنشاء دعوة مدير جديد يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
         });
         return;
       }
 
-      const grantCanManageManagers = body.canManageManagers === true;
-      if (grantCanManageManagers && !caller.isSuperAdmin) {
+      const grantCanManageAdmins =
+        typeof body.canManageAdmins === 'boolean'
+          ? body.canManageAdmins
+          : body.canManageManagers === true;
+      if (grantCanManageAdmins && !caller.isSuperAdmin) {
         res.status(403).json({
           code: 'SUPER_ADMIN_ONLY',
           message: 'تفويض صلاحية إدارة المديرين مقتصر على المدير العام للنظام فقط.',
@@ -3353,7 +3534,7 @@ export function createApiApp(): express.Express {
         email,
         fullName,
         role,
-        canManageManagers: role === 'manager' ? Boolean(grantCanManageManagers) : false,
+        canManageAdmins: role === 'admin' ? Boolean(grantCanManageAdmins) : false,
         tokenHash,
         status: 'pending',
         expiresAt: expiresAtDate,
@@ -3376,7 +3557,7 @@ export function createApiApp(): express.Express {
         actionType: 'admin_create_invitation',
         targetCollection: 'accountInvitations',
         targetId: inviteId,
-        summary: `إنشاء دعوة ${role === 'manager' ? 'مدير' : 'معلم'} لـ ${fullName} (${email}) صالحة ${expiresInHours} ساعة`,
+        summary: `إنشاء دعوة ${role === 'admin' ? 'مدير' : 'معلم'} لـ ${fullName} (${email}) صالحة ${expiresInHours} ساعة`,
         createdAt: FieldValue.serverTimestamp(),
       });
 
@@ -3390,7 +3571,7 @@ export function createApiApp(): express.Express {
           email,
           fullName,
           role,
-          canManageManagers: role === 'manager' ? Boolean(grantCanManageManagers) : false,
+          canManageAdmins: role === 'admin' ? Boolean(grantCanManageAdmins) : false,
           status: 'pending',
           expiresAt: expiresAtDate.toISOString(),
           createdAt: new Date().toISOString().slice(0, 10),
@@ -3429,9 +3610,10 @@ export function createApiApp(): express.Express {
         return;
       }
       const data = invSnap.data() || {};
-      if (data.role === 'manager' && !caller.isSuperAdmin && !caller.canManageManagers) {
+      const invRole = data.role === 'admin' || data.role === 'manager' ? 'admin' : 'teacher';
+      if (invRole === 'admin' && !caller.isSuperAdmin && !caller.canManageAdmins) {
         res.status(403).json({
-          code: 'MANAGER_PERMISSION_REQUIRED',
+          code: 'ADMIN_PERMISSION_REQUIRED',
           message: 'إلغاء دعوة مدير يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
         });
         return;
@@ -3542,11 +3724,13 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      const invRole: 'teacher' | 'admin' =
+        data.role === 'admin' || data.role === 'manager' ? 'admin' : 'teacher';
       res.json({
         valid: true,
         email: String(data.email || ''),
         fullName: String(data.fullName || ''),
-        role: data.role === 'manager' ? 'manager' : 'teacher',
+        role: invRole,
         expiresAt: expiresIso,
       });
     } catch (err) {
@@ -3622,15 +3806,18 @@ export function createApiApp(): express.Express {
         }
 
         const existingUser = userSnap.data() || {};
-        if (adminSnap.exists || existingUser.role === 'admin' || caller.isSuperAdminClaim) {
+        if (adminSnap.exists || existingUser.role === 'super_admin' || caller.isSuperAdminClaim) {
           throw Object.assign(
             new Error('الحساب الحالي هو مدير عام للنظام ولا يمكن استبدال صلاحياته عبر رابط دعوة.'),
             { statusCode: 409, code: 'SUPER_ADMIN_PROTECTED' }
           );
         }
 
-        const assignedRole: 'teacher' | 'manager' = inv.role === 'manager' ? 'manager' : 'teacher';
-        const grantedCanManageManagers = assignedRole === 'manager' && inv.canManageManagers === true;
+        const assignedRole: 'teacher' | 'admin' =
+          inv.role === 'admin' || inv.role === 'manager' ? 'admin' : 'teacher';
+        const grantedCanManageAdmins =
+          assignedRole === 'admin' &&
+          (inv.canManageAdmins === true || inv.canManageManagers === true);
 
         const finalName = clampText(
           body.fullName ?? inv.fullName ?? existingUser.displayName,
@@ -3661,7 +3848,7 @@ export function createApiApp(): express.Express {
             displayName: finalName,
             role: assignedRole,
             accountStatus: 'approved',
-            ...(assignedRole === 'manager' ? { canManageManagers: grantedCanManageManagers } : {}),
+            ...(assignedRole === 'admin' ? { canManageAdmins: grantedCanManageAdmins } : {}),
             createdAt: existingUser.createdAt ?? FieldValue.serverTimestamp(),
             updatedAt: FieldValue.serverTimestamp(),
           },
@@ -3712,26 +3899,32 @@ export function createApiApp(): express.Express {
           actionType: 'invitation_accepted',
           targetCollection: 'accountInvitations',
           targetId: invSnap.id,
-          summary: `قبول دعوة ${assignedRole === 'manager' ? 'مدير' : 'معلم'} وتفعيل الحساب (${caller.email})`,
+          summary: `قبول دعوة ${assignedRole === 'admin' ? 'مدير' : 'معلم'} وتفعيل الحساب (${caller.email})`,
           createdAt: FieldValue.serverTimestamp(),
         });
         return {
           assignedRole,
-          grantedCanManageManagers,
+          grantedCanManageAdmins,
           finalName,
         };
       });
 
       const claims =
-        txResult.assignedRole === 'manager'
-          ? { role: 'manager', manager: true, canManageManagers: txResult.grantedCanManageManagers }
-          : { role: 'teacher', teacher: true };
+        txResult.assignedRole === 'admin'
+          ? {
+              role: 'admin',
+              admin: true,
+              super_admin: false,
+              superAdmin: false,
+              canManageAdmins: txResult.grantedCanManageAdmins,
+            }
+          : { role: 'teacher', teacher: true, super_admin: false, superAdmin: false };
       await adminAuth.setCustomUserClaims(caller.uid, claims);
 
       res.json({
         ok: true,
         role: txResult.assignedRole,
-        canManageManagers: txResult.grantedCanManageManagers,
+        canManageAdmins: txResult.grantedCanManageAdmins,
         name: txResult.finalName,
         accountStatus: 'approved',
       });

@@ -190,7 +190,7 @@ export const CourseDetailPage: React.FC = () => {
   } = useAcademy();
   const course = COURSES.find((c) => c.id === selectedCourseId) ?? COURSES[0];
 
-  const isAdmin = auth?.role === 'admin' || auth?.role === 'manager';
+  const isAdmin = auth?.role === 'super_admin' || auth?.role === 'admin';
   const isEntitledTeacher =
     auth?.role === 'teacher' &&
     auth?.accountStatus === 'approved' &&

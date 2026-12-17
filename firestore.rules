@@ -30,32 +30,36 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isVerifiedUser() && (
-        request.auth.token.superAdmin == true ||
-        request.auth.token.admin == true ||
-        request.auth.token.role == 'admin' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isVerifiedUser()
+        && isNotSuspendedUser(request.auth.uid)
+        && (
+          request.auth.token.role == 'super_admin' ||
+          request.auth.token.super_admin == true ||
+          request.auth.token.superAdmin == true
+        )
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
-    function isManager() {
-      return isVerifiedUser() && isNotSuspendedUser(request.auth.uid) && (
+    function isAdmin() {
+      return isVerifiedUser() && isNotSuspendedUser(request.auth.uid) && !isSuperAdmin() && (
+        request.auth.token.role == 'admin' ||
+        request.auth.token.admin == true ||
         request.auth.token.role == 'manager' ||
         request.auth.token.manager == true ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid))
-          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manager'
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'manager']
           && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'approved')
       );
     }
 
     function isManagerOrAdmin() {
-      return isSuperAdmin() || isManager();
+      return isSuperAdmin() || isAdmin();
     }
 
     function isTargetSuperAdmin(uid) {
       return exists(/databases/$(database)/documents/admins/$(uid))
         || (exists(/databases/$(database)/documents/users/$(uid))
-            && get(/databases/$(database)/documents/users/$(uid)).data.role == 'admin');
+            && get(/databases/$(database)/documents/users/$(uid)).data.role == 'super_admin');
     }
 
     function isValidCourseId(courseId) {
@@ -124,12 +128,13 @@ service cloud.firestore {
     // ---------------------------------------------------------
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'username', 'displayName', 'role', 'accountStatus', 'canManageManagers', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'displayName', 'role', 'accountStatus', 'canManageAdmins', 'canManageManagers', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && (!('username' in data) || (data.username is string && data.username.size() >= 3 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9._\\-]+$')))
         && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100
-        && data.role in ['student', 'teacher', 'manager', 'admin']
+        && data.role in ['student', 'teacher', 'admin', 'super_admin']
         && data.accountStatus in ['pending', 'approved', 'suspended']
+        && (!('canManageAdmins' in data) || data.canManageAdmins is bool)
         && (!('canManageManagers' in data) || data.canManageManagers is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -137,8 +142,9 @@ service cloud.firestore {
 
     function isValidUserPrivateInfo(data) {
       return data.keys().hasAll(['uid', 'email', 'phone', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'phone', 'ageGroup', 'learningLevel', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'email', 'phone', 'ageGroup', 'learningLevel', 'updatedAt'])
         && isValidId(data.uid)
+        && (!('username' in data) || (data.username is string && data.username.size() >= 3 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9._\\-]+$')))
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
         && data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30
         && (!('ageGroup' in data) || (data.ageGroup is string && data.ageGroup.size() <= 60))
@@ -346,7 +352,7 @@ service cloud.firestore {
         ])
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100
-        && data.role in ['student', 'teacher', 'manager', 'admin']
+        && data.role in ['student', 'teacher', 'admin', 'super_admin']
         && data.state in ['waiting', 'in_room', 'left']
         && data.audioEnabled is bool
         && data.videoEnabled is bool
@@ -451,7 +457,7 @@ service cloud.firestore {
           'recipientRole', 'recipientUid', 'type', 'title', 'message',
           'relatedCollection', 'relatedId', 'actorUid', 'read', 'createdAt'
         ])
-        && data.recipientRole in ['admin', 'manager', 'teacher', 'student']
+        && data.recipientRole in ['super_admin', 'admin', 'teacher', 'student']
         && data.recipientUid is string && data.recipientUid.size() <= 128
         && data.type in [
           'teacher_application', 'enrollment_request',
@@ -551,8 +557,8 @@ service cloud.firestore {
       allow get: if isVerifiedUser() && isValidId(userId) && (isManagerOrAdmin() || request.auth.uid == userId);
       allow list: if isManagerOrAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
 
-      // CRITICAL RULE: Only students may self-register publicly and start in 'pending' status until manager/admin approval.
-      // Public creation of 'teacher', 'manager', or 'admin' roles is strictly prohibited.
+      // CRITICAL RULE: Only students may self-register publicly and start in 'pending' status until admin/super_admin approval.
+      // Public creation of 'teacher', 'admin', or 'super_admin' roles is strictly prohibited.
       allow create: if isVerifiedUser() && isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == userId
@@ -563,10 +569,11 @@ service cloud.firestore {
           (userId == request.auth.uid
             && incoming().role == 'student'
             && incoming().accountStatus == 'pending'
+            && !('canManageAdmins' in incoming())
             && !('canManageManagers' in incoming()))
         );
 
-      // Ordinary managers cannot modify Super Admin accounts, other managers, roles, or canManageManagers directly.
+      // Ordinary admins cannot modify Super Admin accounts, other admins, roles, or canManageAdmins directly.
       allow update: if isVerifiedUser() && isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
@@ -574,10 +581,11 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isSuperAdmin() ||
-          (isManager()
+          (isAdmin()
             && !isTargetSuperAdmin(userId)
             && existing().role in ['student', 'teacher']
             && incoming().role == existing().role
+            && (!('canManageAdmins' in incoming()) || incoming().canManageAdmins == false)
             && (!('canManageManagers' in incoming()) || incoming().canManageManagers == false)
             && incoming().accountStatus in ['pending', 'approved', 'suspended']
             && incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'updatedAt'])) ||
@@ -594,7 +602,7 @@ service cloud.firestore {
         allow get, list: if isVerifiedUser() && isValidId(userId) && (
           request.auth.uid == userId ||
           isSuperAdmin() ||
-          (isManager() && !isTargetSuperAdmin(userId))
+          (isAdmin() && !isTargetSuperAdmin(userId))
         );
 
         allow create: if isVerifiedUser() && isValidId(userId) && isValidId(infoId)
@@ -933,8 +941,8 @@ service cloud.firestore {
           && incoming().joinedAt == request.time
           && incoming().updatedAt == request.time
           && ((incoming().role == 'teacher' && isApprovedTeacher(request.auth.uid) && isLessonTeacher(lessonId, request.auth.uid))
-              || (incoming().role == 'admin' && isSuperAdmin())
-              || (incoming().role == 'manager' && isManager())
+              || (incoming().role == 'super_admin' && isSuperAdmin())
+              || (incoming().role == 'admin' && isAdmin())
               || (incoming().role == 'student' && hasActiveCourseAccess(request.auth.uid, lessonCourseId(lessonId))));
 
         allow update: if isVerifiedUser() && isValidId(lessonId) && isValidId(participantUid)
@@ -1115,8 +1123,8 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
         && incoming().read == true
         && (
-          (isManagerOrAdmin() && existing().recipientRole in ['admin', 'manager']) ||
-          (existing().recipientUid == request.auth.uid && !(existing().recipientRole in ['admin', 'manager']))
+          (isManagerOrAdmin() && existing().recipientRole in ['admin', 'super_admin']) ||
+          (existing().recipientUid == request.auth.uid && !(existing().recipientRole in ['admin', 'super_admin']))
         );
 
       allow delete: if isManagerOrAdmin() && isValidId(notificationId);

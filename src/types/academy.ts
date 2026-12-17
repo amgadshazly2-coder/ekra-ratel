@@ -14,7 +14,7 @@ export type PageRoute =
 
 export type CourseId = 'noor-albayan' | 'tuhfat-alatfal' | 'tajweed-correction';
 
-export type UserRole = 'student' | 'teacher' | 'manager' | 'admin';
+export type UserRole = 'student' | 'teacher' | 'admin' | 'super_admin';
 
 export type AccountStatus = 'pending' | 'approved' | 'suspended';
 
@@ -64,7 +64,7 @@ export interface UserProfileRecord {
   displayName: string;
   role: UserRole;
   accountStatus: AccountStatus;
-  canManageManagers?: boolean;
+  canManageAdmins?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -230,7 +230,7 @@ export interface LessonSession {
 export interface LessonParticipant {
   uid: string;
   displayName: string;
-  role: 'student' | 'teacher' | 'manager' | 'admin';
+  role: 'student' | 'teacher' | 'admin' | 'super_admin';
   state: 'waiting' | 'in_room' | 'left';
   audioEnabled: boolean;
   videoEnabled: boolean;
@@ -269,7 +269,7 @@ export interface AgoraTokenResponse {
   channelName: string;
   rtcAccount: string;
   lessonType: LessonType;
-  roleInLesson: 'teacher' | 'student' | 'admin';
+  roleInLesson: 'teacher' | 'student' | 'admin' | 'super_admin';
   expiresAt: string;
   usage: {
     monthKey: string;
@@ -435,7 +435,7 @@ export interface AuthSession {
   emailVerified: boolean;
   accountStatus: AccountStatus;
   isSuperAdmin?: boolean;
-  canManageManagers?: boolean;
+  canManageAdmins?: boolean;
 }
 
 export interface ManagedAccountRecord {
@@ -450,7 +450,7 @@ export interface ManagedAccountRecord {
   emailVerified: boolean;
   disabled: boolean;
   isSuperAdmin?: boolean;
-  canManageManagers?: boolean;
+  canManageAdmins?: boolean;
   createdAt?: string;
   updatedAt?: string;
   teacherProfile?: {
@@ -470,9 +470,9 @@ export interface CreateManagedAccountPayload {
   email?: string;
   password?: string;
   confirmPassword?: string;
-  role: 'teacher' | 'manager' | 'admin';
+  role: 'teacher' | 'admin';
   provisioningMode?: 'direct_password' | 'setup_link';
-  canManageManagers?: boolean;
+  canManageAdmins?: boolean;
   requiresApproval?: boolean;
   phone?: string;
   qualifications?: string;
@@ -491,7 +491,7 @@ export interface CreateManagedAccountResult {
 export interface UpdateManagedAccountPayload {
   accountStatus?: AccountStatus;
   role?: UserRole;
-  canManageManagers?: boolean;
+  canManageAdmins?: boolean;
   username?: string;
   email?: string;
   fullName?: string;
@@ -511,8 +511,8 @@ export interface InvitationRecord {
   id: string;
   email: string;
   fullName: string;
-  role: 'teacher' | 'manager';
-  canManageManagers?: boolean;
+  role: 'teacher' | 'admin';
+  canManageAdmins?: boolean;
   status: InvitationStatus;
   createdByUid: string;
   createdByEmail: string;
@@ -526,8 +526,8 @@ export interface InvitationRecord {
 export interface CreateInvitationPayload {
   email: string;
   fullName: string;
-  role: 'teacher' | 'manager';
-  canManageManagers?: boolean;
+  role: 'teacher' | 'admin';
+  canManageAdmins?: boolean;
   expiresInHours?: number;
   phone?: string;
   qualifications?: string;
@@ -543,7 +543,7 @@ export interface VerifiedInvitationInfo {
   valid: boolean;
   email: string;
   fullName: string;
-  role: 'teacher' | 'manager';
+  role: 'teacher' | 'admin';
   expiresAt: string;
 }
 

@@ -58,7 +58,7 @@ const AppShell: React.FC = () => {
       // Strictly do nothing if visitor, student, teacher, unverified, or suspended
       const isAuthorizedStaff = Boolean(
         firebaseUser?.emailVerified &&
-          (auth?.role === 'admin' || auth?.role === 'manager') &&
+          (auth?.role === 'super_admin' || auth?.role === 'admin') &&
           auth?.accountStatus === 'approved'
       );
       if (!isAuthorizedStaff) {
