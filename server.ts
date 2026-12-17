@@ -6,7 +6,7 @@ import crypto from 'crypto';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 import { pathToFileURL } from 'url';
-import { initializeApp, getApps, getApp, cert, applicationDefault } from 'firebase-admin/app';
+import { initializeApp, getApps, getApp, cert, applicationDefault, type ServiceAccount } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 
@@ -55,32 +55,48 @@ const RATE_LIMIT_PATH = '/tmp/iqra_rate_limit.json';
 const SESSION_COOKIE_NAME = 'iqra_admin_sess';
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32);
 
-function parseServiceAccountJson(rawJson: string) {
-  const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+interface ParsedServiceAccount extends ServiceAccount {
+  project_id?: string;
+  client_email?: string;
+  private_key?: string;
+}
+
+function parseServiceAccountJson(rawJson: string): ParsedServiceAccount {
+  let normalized = rawJson.trim();
+  if (
+    (normalized.startsWith("'") && normalized.endsWith("'")) ||
+    (normalized.startsWith('"') && normalized.endsWith('"'))
+  ) {
+    normalized = normalized.slice(1, -1).trim();
+  }
+  const parsed = JSON.parse(normalized) as ParsedServiceAccount;
   if (typeof parsed.private_key === 'string') {
     parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+  }
+  if (!parsed.client_email || !parsed.private_key) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is missing client_email or private_key.');
   }
   return parsed;
 }
 
+let adminSdkInitError: string | null = null;
+
 function initAdminAppInstance() {
   if (getApps().length > 0) return getApp();
-  const inlineOrPathSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
-  if (inlineOrPathSa) {
-    const jsonString = inlineOrPathSa.startsWith('{')
-      ? inlineOrPathSa
-      : fs.readFileSync(path.resolve(process.cwd(), inlineOrPathSa), 'utf-8');
-    return initializeApp({
-      credential: cert(parseServiceAccountJson(jsonString)),
-      projectId: FIREBASE_PROJECT_ID,
-    });
-  }
-  const gacPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
-  if (gacPath) {
-    return initializeApp({
-      credential: cert(parseServiceAccountJson(fs.readFileSync(path.resolve(process.cwd(), gacPath), 'utf-8'))),
-      projectId: FIREBASE_PROJECT_ID,
-    });
+  const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (serviceAccountJson) {
+    try {
+      const serviceAccount = parseServiceAccountJson(serviceAccountJson);
+      return initializeApp({
+        credential: cert(serviceAccount),
+        projectId: serviceAccount.project_id || FIREBASE_PROJECT_ID,
+      });
+    } catch (err) {
+      adminSdkInitError =
+        err instanceof Error
+          ? err.message
+          : 'تعذر تحليل متغير البيئة FIREBASE_SERVICE_ACCOUNT_JSON.';
+    }
   }
   return initializeApp({
     credential: applicationDefault(),
@@ -779,6 +795,14 @@ async function verifyPasswordViaIdentityToolkit(
 }
 
 function handleAdminSdkError(err: unknown): { status: number; code: string; message: string } {
+  if (adminSdkInitError) {
+    return {
+      status: 503,
+      code: 'FIREBASE_SERVICE_ACCOUNT_JSON_INVALID',
+      message:
+        'تعذر تهيئة Firebase Admin SDK: تأكد من صحة محتوى متغير البيئة FIREBASE_SERVICE_ACCOUNT_JSON بصيغة JSON صالحة على الخادم.',
+    };
+  }
   const msg = err instanceof Error ? err.message : String(err || '');
   const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
   if (
@@ -791,7 +815,7 @@ function handleAdminSdkError(err: unknown): { status: number; code: string; mess
       status: 503,
       code: 'ADMIN_SDK_IAM_REQUIRED',
       message:
-        'تعذر تنفيذ إدارة الحسابات عبر Firebase Admin SDK على الخادم لأن حساب الخدمة لا يملك صلاحيات IAM (roles/firebaseauth.admin و roles/datastore.user) على المشروع أو أن المشروع ما زال على خطة Starter التجريبية.',
+        'تعذر تنفيذ إدارة الحسابات عبر Firebase Admin SDK على الخادم. تأكد من إعداد متغير البيئة FIREBASE_SERVICE_ACCOUNT_JSON على الخادم (أو منح حساب الخدمة صلاحيات roles/firebaseauth.admin و roles/datastore.user على المشروع).',
     };
   }
   if (code === 'auth/email-already-exists') {

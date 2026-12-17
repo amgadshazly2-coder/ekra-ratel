@@ -35,14 +35,14 @@
 
 ### الطريقة الأولى: الصفحة السرية `/secret-admin-setup` (من الخادم والواجهة)
 1. أضف متغير البيئة `ADMIN_SETUP_SECRET` على الخادم (في Vercel Environment Variables أو `.env` محلياً — **ممنوع** إضافته بلاحقة `VITE_`).
-2. أضف `FIREBASE_SERVICE_ACCOUNT_JSON` (أو `GOOGLE_APPLICATION_CREDENTIALS` محلياً) لتمكين Firebase Admin SDK.
+2. أضف متغير البيئة `FIREBASE_SERVICE_ACCOUNT_JSON` (محتوى ملف Service Account JSON كاملاً) لتمكين Firebase Admin SDK مباشرة عبر `JSON.parse`.
 3. افتح المسار `/secret-admin-setup` (غير ظاهر في أي قائمة عامة).
 4. أدخل: الاسم بالكامل، البريد الإلكتروني، كلمة المرور، تأكيد كلمة المرور، ومفتاح التأسيس السري (`ADMIN_SETUP_SECRET`).
 5. ينفذ الخادم معاملة ذرية في Firestore (`/systemState/adminBootstrap`) تنشئ حساب المدير وتضبط Claims (`{ role: 'admin', admin: true, superAdmin: true, canManageManagers: true }`) ثم تغلق التأسيس نهائياً لتظهر رسالة: `تم إغلاق مرحلة التأسيس، يرجى تسجيل الدخول.`
 
 ### الطريقة الثانية: سكربت الطرفية (`scripts/bootstrap-admin.ts`)
 ```bash
-export GOOGLE_APPLICATION_CREDENTIALS="/path/to/service-account.json"
+export FIREBASE_SERVICE_ACCOUNT_JSON='{"type":"service_account",...}'
 export ADMIN_EMAIL="admin@yourdomain.com"
 export ADMIN_PASSWORD="StrongPassword123!"
 export ADMIN_DISPLAY_NAME="مدير الأكاديمية الرسمي"
@@ -64,13 +64,10 @@ npm run bootstrap:admin
 
 ## 4. نشر قواعد الأمان (`firestore.rules`) وإعداد صلاحيات الخادم وVercel
 
-### صلاحيات IAM المطلوبة لخادم إدارة الحسابات:
-لكي يعمل خادم Express (`/api/secret-admin-setup/*`, `/api/admin/accounts`, `/api/auth/login`) مع Firebase Admin SDK:
-- **في بيئة المعاينة السحابية:** امنح حساب الخدمة `ais-sandbox@ais-europe-west2-63beb9ad9a794.iam.gserviceaccount.com` الأدوار:
-  - `roles/firebaseauth.admin` (Firebase Authentication Admin)
-  - `roles/datastore.user` (Cloud Datastore / Firestore User)
-  على المشروع `gen-lang-client-0387679680`.
+### تهيئة Firebase Admin SDK على Vercel والخادم:
+يعمل خادم Express (`/api/secret-admin-setup/*`, `/api/admin/accounts`, `/api/auth/login`) مباشرة عبر متغير البيئة `FIREBASE_SERVICE_ACCOUNT_JSON` باستخدام `JSON.parse` دون الحاجة لأي ملف محلي:
 - **في Vercel أو التشغيل المستقل:** أضف `FIREBASE_SERVICE_ACCOUNT_JSON` و`ADMIN_SETUP_SECRET` و`SESSION_SECRET` (راجع `VERCEL_AND_ENV_SETUP.md`).
+- **في بيئة المعاينة السحابية:** امنح حساب الخدمة `ais-sandbox@ais-europe-west2-63beb9ad9a794.iam.gserviceaccount.com` الأدوار `roles/firebaseauth.admin` و`roles/datastore.user` على المشروع `gen-lang-client-0387679680`.
 
 ### نشر قواعد Firestore:
 ```bash
@@ -88,7 +85,7 @@ npm run build
 
 ### متغيرات البيئة (راجع `.env.example` و`VERCEL_AND_ENV_SETUP.md`):
 - `ADMIN_SETUP_SECRET`
-- `FIREBASE_SERVICE_ACCOUNT_JSON` (أو `GOOGLE_APPLICATION_CREDENTIALS`)
+- `FIREBASE_SERVICE_ACCOUNT_JSON`
 - `SESSION_SECRET`
 - `FIREBASE_API_KEY`
 - `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`, `AGORA_MONTHLY_LIMIT_MINUTES`

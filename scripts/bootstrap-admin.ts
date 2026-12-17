@@ -84,21 +84,17 @@ function initAdminApp(projectId: string): App {
     return getApps()[0]!;
   }
 
-  const inlineOrPathSa = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
-  if (inlineOrPathSa) {
-    const jsonString = inlineOrPathSa.startsWith('{')
-      ? inlineOrPathSa
-      : readFileSync(resolve(process.cwd(), inlineOrPathSa), 'utf8');
-    const serviceAccount = JSON.parse(jsonString);
-    return initializeApp({
-      credential: cert(serviceAccount),
-      projectId,
-    });
-  }
-
-  const gacPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
-  if (gacPath) {
-    const serviceAccount = JSON.parse(readFileSync(resolve(process.cwd(), gacPath), 'utf8'));
+  const rawSaJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (rawSaJson) {
+    const cleaned =
+      (rawSaJson.startsWith("'") && rawSaJson.endsWith("'")) ||
+      (rawSaJson.startsWith('"') && rawSaJson.endsWith('"'))
+        ? rawSaJson.slice(1, -1).trim()
+        : rawSaJson;
+    const serviceAccount = JSON.parse(cleaned) as Record<string, unknown>;
+    if (typeof serviceAccount.private_key === 'string') {
+      serviceAccount.private_key = serviceAccount.private_key.replace(/\\n/g, '\n');
+    }
     return initializeApp({
       credential: cert(serviceAccount),
       projectId,
@@ -354,7 +350,7 @@ if (isEntrypoint) {
       message.includes('7 PERMISSION_DENIED')
     ) {
       console.error(
-        '[bootstrap:admin] Hint: Ensure GOOGLE_APPLICATION_CREDENTIALS points to a Firebase Service Account JSON with Firebase Auth Admin and Cloud Datastore User permissions on project',
+        '[bootstrap:admin] Hint: Ensure FIREBASE_SERVICE_ACCOUNT_JSON contains valid Firebase Service Account JSON with Firebase Auth Admin and Cloud Datastore User permissions on project',
         'gen-lang-client-0387679680.'
       );
     }

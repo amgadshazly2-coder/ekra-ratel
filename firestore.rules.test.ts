@@ -400,8 +400,11 @@ export function runStaticAndUnitSecurityChecks(): void {
   assert.ok(
     vercelJsonText.includes('/api/(.*)') &&
       vercelJsonText.includes('/api/index') &&
-      apiIndexText.includes('createApiApp'),
-    'vercel.json and api/index.ts must configure Express API serverless routing'
+      apiIndexText.includes('createApiApp') &&
+      serverText.includes('FIREBASE_SERVICE_ACCOUNT_JSON') &&
+      serverText.includes('parseServiceAccountJson') &&
+      !serverText.includes('GOOGLE_APPLICATION_CREDENTIALS'),
+    'vercel.json, api/index.ts, and server.ts must initialize Firebase Admin SDK from FIREBASE_SERVICE_ACCOUNT_JSON without GOOGLE_APPLICATION_CREDENTIALS'
   );
 
   // 9. Firestore Rules /usernames & /accountInvitations protection
