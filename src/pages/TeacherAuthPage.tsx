@@ -13,6 +13,7 @@ export const TeacherAuthPage: React.FC = () => {
     signInWithGoogle,
     registerWithEmail,
     loginWithEmail,
+    resetPassword,
     submitTeacherApplication,
     navigate,
   } = useAcademy();
@@ -101,30 +102,19 @@ export const TeacherAuthPage: React.FC = () => {
     }
   };
 
-  const handleDemoTeacherLogin = async () => {
-    const demoEmail = 'teacher@iqraarattil.com';
-    const demoPass = 'Teacher@123';
-    setMode('login');
-    setLoginEmail(demoEmail);
-    setLoginPassword(demoPass);
+  const handleForgotPassword = async () => {
+    if (!loginEmail.trim() || !loginEmail.includes('@')) {
+      setError('أدخل البريد الإلكتروني أولاً ثم اضغط استعادة كلمة المرور.');
+      return;
+    }
     setError('');
     setInfoMessage('');
     setLoading(true);
     try {
-      const session = await loginWithEmail(demoEmail, demoPass);
-      if (session.role === 'student') navigate('student-dashboard');
-      else navigate('teacher-dashboard');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('operation-not-allowed')) {
-        setError(
-          'يرجى تفعيل تسجيل الدخول بالبريد وكلمة المرور من Firebase Console (Authentication → Sign-in method) أولاً.'
-        );
-      } else {
-        setError(
-          'حساب المعلم التجريبي غير مهيأ بعد في Firebase Authentication. شغّل سكربت الإدارة scripts/seed-demo-accounts.mjs أو راجع ملف DEMO_ACCOUNTS.md.'
-        );
-      }
+      await resetPassword(loginEmail.trim());
+      setInfoMessage('تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
+    } catch {
+      setError('تعذر إرسال رابط الاستعادة؛ تحقق من صحة البريد الإلكتروني.');
     } finally {
       setLoading(false);
     }
@@ -375,14 +365,6 @@ export const TeacherAuthPage: React.FC = () => {
                   >
                     {loading ? 'جاري الاتصال...' : 'تسجيل الدخول بحساب Google للتقديم / المتابعة'}
                   </button>
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => void handleDemoTeacherLogin()}
-                    className="w-full py-3 px-5 bg-[#2F6FE4] hover:bg-[#235AC2] text-white text-sm font-bold rounded-full disabled:opacity-60 transition-colors cursor-pointer"
-                  >
-                    {loading && mode === 'login' ? 'جاري الدخول التجريبي...' : 'الدخول كمعلم تجريبي'}
-                  </button>
                 </div>
 
                 <div className="relative flex items-center py-1">
@@ -497,6 +479,16 @@ export const TeacherAuthPage: React.FC = () => {
                         onChange={(e) => setLoginPassword(e.target.value)}
                         className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
                       />
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void handleForgotPassword()}
+                        className="text-xs font-semibold text-[#0D4A38] hover:underline cursor-pointer"
+                      >
+                        نسيت كلمة المرور؟
+                      </button>
                     </div>
                     {error && <p className="text-sm text-[#8F2D2D] leading-6">{error}</p>}
                     <button

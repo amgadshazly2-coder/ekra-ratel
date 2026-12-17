@@ -12,6 +12,7 @@ export const StudentAuthPage: React.FC = () => {
     signInWithGoogle,
     registerWithEmail,
     loginWithEmail,
+    resetPassword,
     submitEnrollment,
     resendVerificationEmail,
     refreshAuthUser,
@@ -105,30 +106,19 @@ export const StudentAuthPage: React.FC = () => {
     }
   };
 
-  const handleDemoStudentLogin = async () => {
-    const demoEmail = 'student@iqraarattil.com';
-    const demoPass = 'Student@123';
-    setMode('login');
-    setLoginEmail(demoEmail);
-    setLoginPassword(demoPass);
+  const handleForgotPassword = async () => {
+    if (!loginEmail.trim() || !loginEmail.includes('@')) {
+      setError('أدخل بريدك الإلكتروني في خانة الدخول أولاً لاستعادة كلمة المرور.');
+      return;
+    }
     setError('');
     setInfoMessage('');
     setLoading(true);
     try {
-      const session = await loginWithEmail(demoEmail, demoPass);
-      if (session.role === 'teacher') navigate('teacher-dashboard');
-      else navigate('student-dashboard');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('operation-not-allowed')) {
-        setError(
-          'يرجى تفعيل تسجيل الدخول بالبريد وكلمة المرور من Firebase Console (Authentication → Sign-in method) أولاً.'
-        );
-      } else {
-        setError(
-          'الحساب التجريبي غير مهيأ بعد في Firebase Authentication. شغّل سكربت الإدارة scripts/seed-demo-accounts.mjs أو راجع ملف DEMO_ACCOUNTS.md.'
-        );
-      }
+      await resetPassword(loginEmail.trim());
+      setInfoMessage('تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
+    } catch {
+      setError('تعذر إرسال رسالة استعادة كلمة المرور؛ تحقق من صحة البريد الإلكتروني.');
     } finally {
       setLoading(false);
     }
@@ -187,15 +177,15 @@ export const StudentAuthPage: React.FC = () => {
               <ol className="space-y-2.5 text-sm text-[#4B5851]">
                 <li className="flex items-start gap-2">
                   <span className="font-bold text-[#B88E44] tabular-nums">1.</span>
-                  <span>تسجيل الدخول بحساب Google المفعّل أو البريد الإلكتروني.</span>
+                  <span>إنشاء الحساب وتفعيل البريد الإلكتروني (أو الدخول عبر Google).</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="font-bold text-[#B88E44] tabular-nums">2.</span>
-                  <span>تحديد الدورة والمستوى والأوقات المفضلة وإرسال الطلب.</span>
+                  <span>استكمال بيانات المستوى وتحديد الدورة وإرسال طلب الالتحاق.</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="font-bold text-[#B88E44] tabular-nums">3.</span>
-                  <span>انتظار موافقة الإدارة وإسناد المعلم وجدولة الحصص.</span>
+                  <span>موافقة الإدارة وتأكيد الاشتراك يدوياً لفتح الحصص والفصل المرئي.</span>
                 </li>
               </ol>
             </div>
@@ -348,16 +338,8 @@ export const StudentAuthPage: React.FC = () => {
                   >
                     {loading ? 'جاري الاتصال...' : 'المتابعة الفورية بحساب Google (موصى به)'}
                   </button>
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={() => void handleDemoStudentLogin()}
-                    className="w-full py-3 px-5 bg-[#0F6E4B] hover:bg-[#0B593C] text-white text-sm font-bold rounded-full disabled:opacity-60 transition-colors cursor-pointer"
-                  >
-                    {loading && mode === 'login' ? 'جاري الدخول التجريبي...' : 'الدخول كطالب تجريبي'}
-                  </button>
                   <p className="text-xs text-[#4B5851] text-center">
-                    الدخول عبر Google يفعّل البريد تلقائياً، أو جرّب المنصة مباشرة عبر حساب الطالب التجريبي المعزول.
+                    بعد التحقق من البريد وإرسال طلب الدورة، يُفعَّل حسابك من إدارة الأكاديمية فور تأكيد الاشتراك.
                   </p>
                 </div>
 
@@ -476,6 +458,18 @@ export const StudentAuthPage: React.FC = () => {
                       />
                     </div>
 
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void handleForgotPassword()}
+                        className="text-xs font-semibold text-[#0D4A38] hover:underline cursor-pointer"
+                      >
+                        نسيت كلمة المرور؟
+                      </button>
+                    </div>
+
+                    {infoMessage && <p className="text-sm text-[#0D4A38] font-medium">{infoMessage}</p>}
                     {error && <p className="text-sm text-[#8F2D2D] leading-6">{error}</p>}
 
                     <button

@@ -179,6 +179,36 @@ export const EnrollmentDrawer: React.FC = () => {
                 </button>
               </div>
             </div>
+          ) : !firebaseUser.emailVerified ? (
+            <div className="py-6 text-center space-y-4">
+              <Lock className="w-10 h-10 text-[#B88E44] mx-auto" />
+              <h3 className="font-display text-2xl font-bold text-[#18201C]">
+                يرجى تفعيل بريدك الإلكتروني أولاً
+              </h3>
+              <p className="text-sm text-[#4B5851] leading-7 max-w-md mx-auto">
+                تم إرسال رابط التفعيل إلى بريدك الإلكتروني. بعد تأكيد البريد يمكنك إرسال طلب الالتحاق بالدورة مباشرة.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  closeEnrollmentDrawer();
+                  navigate('student-auth');
+                }}
+                className="px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
+              >
+                الانتقال لصفحة تأكيد البريد
+              </button>
+            </div>
+          ) : auth?.accountStatus === 'suspended' ? (
+            <div className="py-6 text-center space-y-4">
+              <Lock className="w-10 h-10 text-[#8F2D2D] mx-auto" />
+              <h3 className="font-display text-2xl font-bold text-[#8F2D2D]">
+                الحساب موقوف حالياً
+              </h3>
+              <p className="text-sm text-[#4B5851] leading-7 max-w-md mx-auto">
+                لا يمكن إرسال طلبات التحاق جديدة أثناء إيقاف الحساب. يرجى التواصل مع إدارة الأكاديمية.
+              </p>
+            </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="p-4 bg-[#FAF7F0] border border-[#E2D9C5] rounded-xl flex items-center justify-between gap-4">

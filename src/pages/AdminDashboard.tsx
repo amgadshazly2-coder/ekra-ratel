@@ -1,22 +1,45 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BookOpen,
   CheckCircle2,
   ClipboardList,
   Mail,
+  PauseCircle,
+  PlayCircle,
   Radio,
   Receipt,
   ShieldCheck,
+  Trash2,
   Users,
   Video,
 } from 'lucide-react';
-import { useAcademy } from '../context/AcademyContext';
+import { isCourseAccessCurrentlyValid, useAcademy } from '../context/AcademyContext';
 import { ProtectedRouteGate } from '../components/ProtectedRouteGate';
-import { LessonType, ManualPaymentMethod, StudentEnrollment } from '../types/academy';
+import {
+  AccountStatus,
+  CourseId,
+  CourseMaterialKind,
+  LessonType,
+  ManualPaymentMethod,
+  StudentEnrollment,
+} from '../types/academy';
+
+function getTodayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function addDaysIso(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+}
 
 export const AdminDashboard: React.FC = () => {
   const {
     coursesCatalog,
     enrollments,
+    courseAccessGrants,
+    courseMaterials,
     teachers,
     allUsers,
     sessions,
@@ -25,16 +48,21 @@ export const AdminDashboard: React.FC = () => {
     inquiries,
     agoraUsage,
     assignTeacherAndSchedule,
+    activateCourseSubscription,
+    suspendCourseSubscription,
     rejectEnrollment,
     updateTeacherApplicationStatus,
     updateUserAccountStatus,
     recordManualPayment,
     syncDefaultCoursesToFirestore,
     toggleCourseActive,
+    saveCourseMaterial,
+    deleteCourseMaterial,
+    seedDefaultCourseMaterials,
+    cleanupLegacyDemoRecords,
     markInquiryReplied,
     openClassroom,
     updateAgoraQuotaConfig,
-    seedDemoRecordsAsAdmin,
   } = useAcademy();
 
   const [tab, setTab] = useState<
@@ -55,6 +83,8 @@ export const AdminDashboard: React.FC = () => {
   const [lessonTime, setLessonTime] = useState('6:30 مساءً بتوقيت القاهرة');
   const [assignLessonType, setAssignLessonType] = useState<LessonType>('one_to_one');
   const [extraStudentIds, setExtraStudentIds] = useState<string[]>([]);
+  const [assignSubStartDate, setAssignSubStartDate] = useState(getTodayIso());
+  const [assignSubExpiresDate, setAssignSubExpiresDate] = useState('');
 
   // Agora Quota Form State (10,000 free monthly minutes protection)
   const [quotaLimit, setQuotaLimit] = useState<number>(9500);
@@ -72,17 +102,33 @@ export const AdminDashboard: React.FC = () => {
   // Manual payment form state
   const [payEnrollmentId, setPayEnrollmentId] = useState('');
   const [payAmount, setPayAmount] = useState(250);
+  const [payTotalLessons, setPayTotalLessons] = useState<number>(10);
   const [payMethod, setPayMethod] = useState<ManualPaymentMethod>('vodafone_cash');
   const [payRefNote, setPayRefNote] = useState('');
+  const [payStartDate, setPayStartDate] = useState(getTodayIso());
+  const [payExpiresDate, setPayExpiresDate] = useState('');
+
+  // Account filter & cleanup
+  const [accountFilter, setAccountFilter] = useState<'all' | AccountStatus>('all');
+  const [cleaningDemo, setCleaningDemo] = useState(false);
+
+  // Course protected materials manager state
+  const [matCourseId, setMatCourseId] = useState<CourseId>('noor-albayan');
+  const [matTitle, setMatTitle] = useState('');
+  const [matModuleNumber, setMatModuleNumber] = useState('01');
+  const [matKind, setMatKind] = useState<CourseMaterialKind>('lesson_guide');
+  const [matContent, setMatContent] = useState('');
+  const [matResourceUrl, setMatResourceUrl] = useState('');
+  const [savingMat, setSavingMat] = useState(false);
+  const [seedingMats, setSeedingMats] = useState(false);
 
   const [actionNotice, setActionNotice] = useState('');
   const [actionError, setActionError] = useState('');
-  const [demoStudentUidInput, setDemoStudentUidInput] = useState('');
-  const [demoTeacherUidInput, setDemoTeacherUidInput] = useState('');
 
   const approvedTeachers = teachers.filter((t) => t.status === 'approved');
   const pendingEnrollmentsCount = enrollments.filter((e) => e.status === 'pending_review').length;
   const pendingTeachersCount = teachers.filter((t) => t.status === 'pending_interview').length;
+  const pendingAccountsCount = allUsers.filter((u) => u.accountStatus === 'pending').length;
   const totalCollectedEgp = payments.reduce((sum, p) => sum + p.amountEgp, 0);
 
   const handleOpenAssign = (enr: StudentEnrollment) => {
@@ -90,6 +136,8 @@ export const AdminDashboard: React.FC = () => {
     setSelectedTeacherId(enr.assignedTeacherId || approvedTeachers[0]?.id || '');
     setAssignLessonType('one_to_one');
     setExtraStudentIds([]);
+    setAssignSubStartDate(getTodayIso());
+    setAssignSubExpiresDate(enr.courseId === 'tajweed-correction' ? addDaysIso(30) : '');
     setActionError('');
   };
 
@@ -113,10 +161,14 @@ export const AdminDashboard: React.FC = () => {
       lessonTime,
       assignLessonType,
       assignLessonType === 'group' ? extraStudentIds : [],
-      label
+      label,
+      {
+        startsAtDate: assignSubStartDate || undefined,
+        expiresAtDate: assignSubExpiresDate || undefined,
+      }
     );
     setActionNotice(
-      'تم اعتماد الطلب وإسناد المعلم وإنشاء غرفة البث المباشر عبر Agora وتوثيق الإجراء في سجل التدقيق.'
+      'تم اعتماد الطالب وإسناد المعلم وتفعيل تصريح الدورة وإنشاء غرفة البث المباشر عبر Agora وتوثيق الإجراء في سجل التدقيق.'
     );
     setAssigningEnr(null);
   };
@@ -145,9 +197,14 @@ export const AdminDashboard: React.FC = () => {
       amountEgp: Number(payAmount) || 250,
       paymentMethod: payMethod,
       referenceNote: payRefNote.trim(),
+      startsAtDate: payStartDate || undefined,
+      expiresAtDate: payExpiresDate || null,
+      totalLessons: Number(payTotalLessons) || undefined,
     });
     setPayRefNote('');
-    setActionNotice('تم تسجيل السداد اليدوي وتحديث حالة الاشتراك وتوثيق العملية في سجل التدقيق.');
+    setActionNotice(
+      'تم تسجيل السداد اليدوي وتفعيل صلاحية الدورة للطالب وتحديث تواريخ الاشتراك في سجل التدقيق.'
+    );
   };
 
   return (
@@ -171,8 +228,8 @@ export const AdminDashboard: React.FC = () => {
                 { id: 'classrooms', label: `فصول الفيديو (${sessions.length})` },
                 { id: 'teachers', label: `المعلمون (${pendingTeachersCount})` },
                 { id: 'payments', label: 'المدفوعات اليدوية' },
-                { id: 'accounts', label: 'الحسابات' },
-                { id: 'courses', label: 'الدورات' },
+                { id: 'accounts', label: `الحسابات (${pendingAccountsCount})` },
+                { id: 'courses', label: 'الدورات والمواد' },
                 { id: 'audit', label: 'سجل التدقيق' },
                 { id: 'inquiries', label: 'الرسائل' },
               ].map((item) => (
@@ -310,6 +367,30 @@ export const AdminDashboard: React.FC = () => {
                       </select>
                     </div>
                   </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-[#18201C] mb-1">
+                        تاريخ بدء الاشتراك
+                      </label>
+                      <input
+                        type="date"
+                        value={assignSubStartDate}
+                        onChange={(e) => setAssignSubStartDate(e.target.value)}
+                        className="w-full px-3 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#18201C] mb-1">
+                        تاريخ انتهاء الاشتراك (مهم للاشتراك الشهري)
+                      </label>
+                      <input
+                        type="date"
+                        value={assignSubExpiresDate}
+                        onChange={(e) => setAssignSubExpiresDate(e.target.value)}
+                        className="w-full px-3 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm tabular-nums"
+                      />
+                    </div>
+                  </div>
                   {assignLessonType === 'group' && enrollments.length > 1 && (
                     <div className="p-3.5 rounded-xl bg-[#FAF7F0] border border-[#E2D9C5] space-y-2">
                       <p className="text-xs font-semibold text-[#0D4A38]">
@@ -385,6 +466,10 @@ export const AdminDashboard: React.FC = () => {
                       <tbody className="divide-y divide-[#E2D9C5]">
                         {enrollments.map((enr) => {
                           const course = coursesCatalog.find((c) => c.id === enr.courseId);
+                          const grant = courseAccessGrants.find(
+                            (g) => g.enrollmentId === enr.id || g.id === `${enr.studentId}__${enr.courseId}`
+                          );
+                          const grantValid = isCourseAccessCurrentlyValid(grant);
                           return (
                             <tr key={enr.id} className="hover:bg-[#FAF7F0]">
                               <td className="py-4 px-4">
@@ -396,13 +481,33 @@ export const AdminDashboard: React.FC = () => {
                                 <p className="text-xs text-[#4B5851] tabular-nums">
                                   المتبقي: {enr.remainingLessons} / {enr.totalLessonsAllocated}
                                 </p>
-                              </td>
-                              <td className="py-4 px-4 text-xs">
-                                {enr.paymentStatus === 'paid_manual' ? (
-                                  <span className="font-semibold text-[#0D4A38]">مسدد يدوياً</span>
-                                ) : (
-                                  <span className="text-[#B88E44] font-semibold">غير مسدد</span>
+                                {(grant?.expiresAt || enr.subscriptionExpiresAt) && (
+                                  <p className="text-[11px] text-[#B88E44] tabular-nums">
+                                    ينتهي: {grant?.expiresAt || enr.subscriptionExpiresAt}
+                                  </p>
                                 )}
+                              </td>
+                              <td className="py-4 px-4 text-xs space-y-1">
+                                {enr.paymentStatus === 'paid_manual' ? (
+                                  <span className="block font-semibold text-[#0D4A38]">مسدد يدوياً</span>
+                                ) : (
+                                  <span className="block text-[#B88E44] font-semibold">غير مسدد</span>
+                                )}
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                    grantValid
+                                      ? 'bg-[#EEF5F1] text-[#0D4A38]'
+                                      : 'bg-[#F3EDE0] text-[#8F2D2D]'
+                                  }`}
+                                >
+                                  {grantValid
+                                    ? 'تصريح نشط'
+                                    : grant?.status === 'suspended'
+                                    ? 'موقوف'
+                                    : grant?.status === 'expired'
+                                    ? 'منتهي'
+                                    : 'غير مفعّل'}
+                                </span>
                               </td>
                               <td className="py-4 px-4 text-xs">
                                 {enr.assignedTeacherName ? (
@@ -415,7 +520,7 @@ export const AdminDashboard: React.FC = () => {
                                 )}
                               </td>
                               <td className="py-4 px-4">
-                                <div className="flex flex-wrap items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <button
                                     type="button"
                                     onClick={() => handleOpenAssign(enr)}
@@ -423,11 +528,50 @@ export const AdminDashboard: React.FC = () => {
                                   >
                                     اعتماد وإسناد
                                   </button>
+                                  {!grantValid ? (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await activateCourseSubscription({
+                                          enrollmentId: enr.id,
+                                          startsAtDate: getTodayIso(),
+                                          expiresAtDate:
+                                            enr.courseId === 'tajweed-correction'
+                                              ? addDaysIso(30)
+                                              : null,
+                                          amountEgp: course?.priceEgp ?? 250,
+                                          paymentMethod: 'cash',
+                                          referenceNote: 'تفعيل مباشر من الإدارة',
+                                        });
+                                        setActionNotice(`تم تفعيل اشتراك ${enr.studentName} في ${course?.title}.`);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#0D4A38] text-[#0D4A38] text-xs font-medium rounded-lg hover:bg-[#EEF5F1] cursor-pointer"
+                                    >
+                                      <PlayCircle className="w-3.5 h-3.5" />
+                                      <span>تفعيل الاشتراك</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await suspendCourseSubscription(
+                                          enr.id,
+                                          'suspended',
+                                          'إيقاف مؤقت من الإدارة'
+                                        );
+                                        setActionNotice(`تم إيقاف اشتراك ${enr.studentName} مؤقتاً.`);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E2D9C5] text-[#8F2D2D] text-xs font-medium rounded-lg hover:bg-[#FAF7F0] cursor-pointer"
+                                    >
+                                      <PauseCircle className="w-3.5 h-3.5" />
+                                      <span>إيقاف الاشتراك</span>
+                                    </button>
+                                  )}
                                   {enr.status === 'pending_review' && (
                                     <button
                                       type="button"
                                       onClick={() => void rejectEnrollment(enr.id)}
-                                      className="px-3 py-1.5 border border-[#E2D9C5] text-[#8F2D2D] text-xs font-medium rounded-lg hover:bg-[#FAF7F0] cursor-pointer"
+                                      className="px-2.5 py-1.5 border border-[#E2D9C5] text-[#8F2D2D] text-xs font-medium rounded-lg hover:bg-[#FAF7F0] cursor-pointer"
                                     >
                                       رفض
                                     </button>
@@ -685,7 +829,19 @@ export const AdminDashboard: React.FC = () => {
                   <label className="block text-xs font-medium text-[#18201C] mb-1">طلب الالتحاق</label>
                   <select
                     value={payEnrollmentId || enrollments[0]?.id || ''}
-                    onChange={(e) => setPayEnrollmentId(e.target.value)}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setPayEnrollmentId(nextId);
+                      const enr = enrollments.find((item) => item.id === nextId);
+                      if (enr) {
+                        const c = coursesCatalog.find((item) => item.id === enr.courseId);
+                        if (c) {
+                          setPayAmount(c.priceEgp);
+                          setPayTotalLessons(c.totalLessons);
+                        }
+                        setPayExpiresDate(enr.courseId === 'tajweed-correction' ? addDaysIso(30) : '');
+                      }
+                    }}
                     className="w-full px-3 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
                   >
                     {enrollments.map((enr) => (
@@ -695,7 +851,7 @@ export const AdminDashboard: React.FC = () => {
                     ))}
                   </select>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-[#18201C] mb-1">المبلغ (ج.م)</label>
                     <input
@@ -705,6 +861,18 @@ export const AdminDashboard: React.FC = () => {
                       required
                       value={payAmount}
                       onChange={(e) => setPayAmount(Number(e.target.value))}
+                      className="w-full px-3 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#18201C] mb-1">رصيد الحصص</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      required
+                      value={payTotalLessons}
+                      onChange={(e) => setPayTotalLessons(Number(e.target.value))}
                       className="w-full px-3 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm tabular-nums"
                     />
                   </div>
@@ -720,6 +888,26 @@ export const AdminDashboard: React.FC = () => {
                       <option value="bank_transfer">تحويل بنكي</option>
                       <option value="cash">نقدي</option>
                     </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#18201C] mb-1">تاريخ البدء</label>
+                    <input
+                      type="date"
+                      value={payStartDate}
+                      onChange={(e) => setPayStartDate(e.target.value)}
+                      className="w-full px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-xs tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#18201C] mb-1">تاريخ الانتهاء (اختياري)</label>
+                    <input
+                      type="date"
+                      value={payExpiresDate}
+                      onChange={(e) => setPayExpiresDate(e.target.value)}
+                      className="w-full px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-xs tabular-nums"
+                    />
                   </div>
                 </div>
                 <div>
@@ -769,95 +957,128 @@ export const AdminDashboard: React.FC = () => {
           {tab === 'accounts' && (
             <div className="space-y-6">
               <div className="bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 space-y-4">
-                <h2 className="font-display text-2xl font-bold text-[#18201C]">إدارة حسابات المستخدمين</h2>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <h2 className="font-display text-2xl font-bold text-[#18201C]">
+                    إدارة حسابات المستخدمين الحقيقيين
+                  </h2>
+                  <div className="inline-flex items-center gap-1 p-1 bg-[#F3EDE0] border border-[#E2D9C5] rounded-xl text-xs">
+                    {[
+                      { id: 'all', label: `الكل (${allUsers.length})` },
+                      { id: 'pending', label: `قيد المراجعة (${pendingAccountsCount})` },
+                      { id: 'approved', label: 'المعتمدة' },
+                      { id: 'suspended', label: 'الموقوفة' },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setAccountFilter(f.id as typeof accountFilter)}
+                        className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer ${
+                          accountFilter === f.id
+                            ? 'bg-[#0D4A38] text-[#FAF7F0]'
+                            : 'text-[#4B5851] hover:text-[#18201C]'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="divide-y divide-[#E2D9C5] text-sm">
-                  {allUsers.map((u) => (
-                    <div key={u.uid} className="py-3.5 flex flex-wrap items-center justify-between gap-4">
-                      <div>
-                        <p className="font-semibold text-[#18201C]">
-                          {u.displayName}{' '}
-                          {u.isDemo && (
-                            <span className="text-[11px] font-bold text-[#B88E44]">(DEMO)</span>
+                  {allUsers
+                    .filter((u) => accountFilter === 'all' || u.accountStatus === accountFilter)
+                    .map((u) => (
+                      <div key={u.uid} className="py-3.5 flex flex-wrap items-center justify-between gap-4">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <p className="font-semibold text-[#18201C]">{u.displayName}</p>
+                            <span
+                              className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                                u.accountStatus === 'approved'
+                                  ? 'bg-[#EEF5F1] text-[#0D4A38]'
+                                  : u.accountStatus === 'pending'
+                                  ? 'bg-[#F3EDE0] text-[#B88E44]'
+                                  : 'bg-[#FDF0F0] text-[#8F2D2D]'
+                              }`}
+                            >
+                              {u.accountStatus === 'approved'
+                                ? 'معتمد'
+                                : u.accountStatus === 'pending'
+                                ? 'بانتظار الاعتماد'
+                                : 'موقوف'}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#4B5851]">
+                            الدور: {u.role} · UID: <span className="font-mono">{u.uid}</span>
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {u.accountStatus !== 'approved' && (
+                            <button
+                              type="button"
+                              onClick={() => void updateUserAccountStatus(u.uid, 'approved')}
+                              className="px-3 py-1.5 bg-[#0D4A38] text-[#FAF7F0] text-xs rounded-lg cursor-pointer"
+                            >
+                              اعتماد وتفعيل
+                            </button>
                           )}
-                        </p>
-                        <p className="text-xs text-[#4B5851]">
-                          الدور: {u.role} · الحالة: {u.accountStatus} · UID:{' '}
-                          <span className="font-mono">{u.uid}</span>
-                        </p>
+                          {u.accountStatus !== 'suspended' && (
+                            <button
+                              type="button"
+                              onClick={() => void updateUserAccountStatus(u.uid, 'suspended')}
+                              className="px-3 py-1.5 border border-[#E2D9C5] text-[#8F2D2D] text-xs rounded-lg cursor-pointer"
+                            >
+                              إيقاف
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void updateUserAccountStatus(u.uid, 'approved')}
-                          className="px-3 py-1.5 bg-[#0D4A38] text-[#FAF7F0] text-xs rounded-lg cursor-pointer"
-                        >
-                          تفعيل
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void updateUserAccountStatus(u.uid, 'suspended')}
-                          className="px-3 py-1.5 border border-[#E2D9C5] text-[#8F2D2D] text-xs rounded-lg cursor-pointer"
-                        >
-                          إيقاف
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    ))}
                 </div>
               </div>
 
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setActionError('');
-                  try {
-                    await seedDemoRecordsAsAdmin(demoStudentUidInput, demoTeacherUidInput);
-                    setActionNotice('تمت تهيئة بيانات الحسابات التجريبية المعزولة (DEMO) في Firestore بنجاح.');
-                  } catch (err) {
-                    setActionError(err instanceof Error ? err.message : 'تعذر تهيئة البيانات التجريبية.');
-                  }
-                }}
-                className="bg-[#F3EDE0] border border-[#E2D9C5] rounded-2xl p-6 space-y-4"
-              >
-                <h3 className="font-display text-xl font-bold text-[#0D4A38]">
-                  تهيئة بيانات الحسابات التجريبية المعزولة (DEMO)
-                </h3>
-                <p className="text-xs text-[#4B5851] leading-6">
-                  بعد إنشاء حسابَي <span className="font-mono">student@iqraarattil.com</span> و
-                  <span className="font-mono">teacher@iqraarattil.com</span> في Firebase Authentication (أو عبر سكربت <span className="font-mono">scripts/seed-demo-accounts.mjs</span>)، أدخل معرف UID لكل حساب لتهيئة بياناتهما التجريبية المعزولة في Firestore:
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <input
-                    type="text"
-                    required
-                    value={demoStudentUidInput}
-                    onChange={(e) => setDemoStudentUidInput(e.target.value)}
-                    placeholder="UID للطالب التجريبي (student@iqraarattil.com)"
-                    className="px-3 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs font-mono"
-                  />
-                  <input
-                    type="text"
-                    required
-                    value={demoTeacherUidInput}
-                    onChange={(e) => setDemoTeacherUidInput(e.target.value)}
-                    placeholder="UID للمعلم التجريبي (teacher@iqraarattil.com)"
-                    className="px-3 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs font-mono"
-                  />
+              <div className="bg-[#F3EDE0] border border-[#E2D9C5] rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1 max-w-2xl">
+                  <h3 className="font-display text-xl font-bold text-[#0D4A38]">
+                    تنظيف السجلات التجريبية القديمة من قاعدة البيانات
+                  </h3>
+                  <p className="text-xs text-[#4B5851] leading-6">
+                    يفحص هذا الإجراء مجموعات البيانات ويزيل فقط الوثائق الموسومة سابقاً كسجلات تجريبية قديمة دون المساس بأي حسابات أو بيانات حقيقية.
+                  </p>
                 </div>
                 <button
-                  type="submit"
-                  className="px-4 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs font-semibold rounded-lg hover:bg-[#083628] cursor-pointer"
+                  type="button"
+                  disabled={cleaningDemo}
+                  onClick={async () => {
+                    setActionError('');
+                    setCleaningDemo(true);
+                    try {
+                      const res = await cleanupLegacyDemoRecords();
+                      setActionNotice(
+                        res.deletedCount > 0
+                          ? `تمت إزالة ${res.deletedCount} سجل تجريبي قديم دون المساس بالبيانات الحقيقية.`
+                          : 'لا توجد أي سجلات تجريبية قديمة في قاعدة البيانات؛ المنصة نظيفة بالكامل.'
+                      );
+                    } catch (err) {
+                      setActionError(
+                        err instanceof Error ? err.message : 'تعذر تنفيذ تنظيف السجلات القديمة.'
+                      );
+                    } finally {
+                      setCleaningDemo(false);
+                    }
+                  }}
+                  className="px-4 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-xs font-semibold rounded-lg hover:bg-[#083628] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  حفظ وتهيئة البيانات التجريبية المعزولة
+                  {cleaningDemo ? 'جاري الفحص والتنظيف...' : 'تنظيف السجلات التجريبية القديمة'}
                 </button>
-              </form>
+              </div>
             </div>
           )}
 
-          {/* Courses Tab */}
+          {/* Courses & Protected Materials Tab */}
           {tab === 'courses' && (
-            <div className="space-y-4">
-              <div className="flex justify-end">
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-end gap-3">
                 <button
                   type="button"
                   onClick={async () => {
@@ -868,7 +1089,24 @@ export const AdminDashboard: React.FC = () => {
                 >
                   مزامنة الدورات الافتراضية مع Firestore
                 </button>
+                <button
+                  type="button"
+                  disabled={seedingMats}
+                  onClick={async () => {
+                    setSeedingMats(true);
+                    try {
+                      const count = await seedDefaultCourseMaterials();
+                      setActionNotice(`تم نشر ${count} مادة تعليمية محمية للدورات الثلاث بنجاح.`);
+                    } finally {
+                      setSeedingMats(false);
+                    }
+                  }}
+                  className="px-4 py-2 border border-[#0D4A38] text-[#0D4A38] bg-[#FFFDF9] text-xs font-semibold rounded-lg hover:bg-[#EEF5F1] disabled:opacity-60 cursor-pointer"
+                >
+                  {seedingMats ? 'جاري النشر...' : 'نشر المواد المبدئية للدورات الثلاث'}
+                </button>
               </div>
+
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                 {coursesCatalog.map((c) => (
                   <div key={c.id} className="p-6 bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl space-y-3">
@@ -889,6 +1127,133 @@ export const AdminDashboard: React.FC = () => {
                     </div>
                   </div>
                 ))}
+              </div>
+
+              {/* Protected Materials Editor */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!matTitle.trim() || !matContent.trim()) return;
+                    setSavingMat(true);
+                    try {
+                      await saveCourseMaterial({
+                        courseId: matCourseId,
+                        title: matTitle.trim(),
+                        moduleNumber: matModuleNumber.trim() || '01',
+                        kind: matKind,
+                        content: matContent.trim(),
+                        resourceUrl: matResourceUrl.trim() || undefined,
+                      });
+                      setMatTitle('');
+                      setMatContent('');
+                      setMatResourceUrl('');
+                      setActionNotice('تم حفظ المادة المحمية للدورة المحددة بنجاح.');
+                    } finally {
+                      setSavingMat(false);
+                    }
+                  }}
+                  className="lg:col-span-5 bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 space-y-4"
+                >
+                  <div className="flex items-center gap-2 text-[#0D4A38]">
+                    <BookOpen className="w-5 h-5" />
+                    <h3 className="font-display text-2xl font-bold">إضافة مادة محمية لدورة</h3>
+                  </div>
+                  <select
+                    value={matCourseId}
+                    onChange={(e) => setMatCourseId(e.target.value as CourseId)}
+                    className="w-full px-3 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
+                  >
+                    {coursesCatalog.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="grid grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      required
+                      value={matModuleNumber}
+                      onChange={(e) => setMatModuleNumber(e.target.value)}
+                      placeholder="رقم المحور (01)"
+                      className="px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
+                    />
+                    <select
+                      value={matKind}
+                      onChange={(e) => setMatKind(e.target.value as CourseMaterialKind)}
+                      className="px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
+                    >
+                      <option value="lesson_guide">دليل الحصة</option>
+                      <option value="assignment">واجب عملي</option>
+                      <option value="audio_drill">تدريب صوتي</option>
+                      <option value="pdf_resource">مذكرة / ملف</option>
+                    </select>
+                  </div>
+                  <input
+                    type="text"
+                    required
+                    value={matTitle}
+                    onChange={(e) => setMatTitle(e.target.value)}
+                    placeholder="عنوان المادة التعليمية"
+                    className="w-full px-3 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
+                  />
+                  <textarea
+                    rows={3}
+                    required
+                    value={matContent}
+                    onChange={(e) => setMatContent(e.target.value)}
+                    placeholder="نص الشرح أو التوجيهات المحمية..."
+                    className="w-full px-3 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
+                  />
+                  <input
+                    type="url"
+                    value={matResourceUrl}
+                    onChange={(e) => setMatResourceUrl(e.target.value)}
+                    placeholder="رابط مرفق خارجي آمن https:// (اختياري)"
+                    dir="ltr"
+                    className="w-full px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-xs text-left"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingMat}
+                    className="w-full py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] disabled:opacity-60 cursor-pointer"
+                  >
+                    {savingMat ? 'جاري الحفظ...' : 'نشر المادة المحمية'}
+                  </button>
+                </form>
+
+                <div className="lg:col-span-7 bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 space-y-4">
+                  <h3 className="font-display text-2xl font-bold text-[#18201C]">
+                    المواد المنشورة لدورة: {coursesCatalog.find((c) => c.id === matCourseId)?.title}
+                  </h3>
+                  {(courseMaterials[matCourseId] ?? []).length === 0 ? (
+                    <p className="text-sm text-[#4B5851] py-6">
+                      لا توجد مواد منشورة لهذه الدورة بعد. يمكنك إضافتها يدوياً أو استخدام زر نشر المواد المبدئية أعلاه.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[#E2D9C5]">
+                      {(courseMaterials[matCourseId] ?? []).map((mat) => (
+                        <div key={mat.id} className="py-3.5 flex items-start justify-between gap-4">
+                          <div className="space-y-1">
+                            <p className="text-sm font-bold text-[#0D4A38]">
+                              {mat.moduleNumber} · {mat.title}
+                            </p>
+                            <p className="text-xs text-[#4B5851] leading-6">{mat.content}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void deleteCourseMaterial(matCourseId, mat.id)}
+                            aria-label="حذف المادة"
+                            className="p-2 text-[#8F2D2D] hover:bg-[#FDF0F0] rounded-lg shrink-0 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           )}

@@ -62,7 +62,6 @@ export interface UserProfileRecord {
   displayName: string;
   role: 'student' | 'teacher';
   accountStatus: AccountStatus;
-  isDemo?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -75,7 +74,12 @@ export interface UserPrivateInfoRecord {
   learningLevel?: string;
 }
 
-export type EnrollmentStatus = 'pending_review' | 'approved_assigned' | 'rejected' | 'completed';
+export type EnrollmentStatus =
+  | 'pending_review'
+  | 'approved_assigned'
+  | 'suspended'
+  | 'rejected'
+  | 'completed';
 
 export type PaymentStatus = 'unpaid' | 'paid_manual';
 
@@ -97,9 +101,11 @@ export interface StudentEnrollment {
   lessonsCompleted: number;
   remainingLessons: number;
   paymentStatus: PaymentStatus;
+  accessActive?: boolean;
+  subscriptionStartAt?: string;
+  subscriptionExpiresAt?: string;
   firstLessonDate?: string;
   firstLessonTime?: string;
-  isDemo?: boolean;
   createdAt: string;
   updatedAt?: string;
 }
@@ -124,8 +130,43 @@ export interface TeacherApplication {
   availabilityWindows: string[];
   status: TeacherApplicationStatus;
   interviewDate?: string;
-  isDemo?: boolean;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export type CourseAccessStatus = 'active' | 'suspended' | 'expired';
+
+export interface CourseAccessGrant {
+  id: string;
+  studentId: string;
+  courseId: CourseId;
+  enrollmentId: string;
+  assignedTeacherId?: string;
+  status: CourseAccessStatus;
+  paymentStatus: PaymentStatus;
+  totalLessons: number;
+  lessonsCompleted: number;
+  remainingLessons: number;
+  startsAt?: string;
+  expiresAt?: string;
+  updatedByUid: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type CourseMaterialKind = 'lesson_guide' | 'pdf_resource' | 'audio_drill' | 'assignment';
+
+export interface CourseRestrictedMaterial {
+  id: string;
+  courseId: CourseId;
+  title: string;
+  moduleNumber: string;
+  kind: CourseMaterialKind;
+  content: string;
+  resourceUrl?: string;
+  sortOrder: number;
+  updatedByUid: string;
+  createdAt?: string;
   updatedAt?: string;
 }
 
@@ -157,7 +198,6 @@ export interface LessonSession {
   tajweedNote?: string;
   nextAssignment?: string;
   evaluationScore?: string;
-  isDemo?: boolean;
   createdAt: string;
 }
 
@@ -367,5 +407,4 @@ export interface AuthSession {
   email: string;
   emailVerified: boolean;
   accountStatus: AccountStatus;
-  isDemo?: boolean;
 }

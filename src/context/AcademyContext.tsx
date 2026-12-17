@@ -5,6 +5,7 @@ import {
   onAuthStateChanged,
   reload,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -27,7 +28,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { COURSES } from '../data/academyData';
+import { COURSES, DEFAULT_COURSE_MATERIALS } from '../data/academyData';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   OperationType,
@@ -46,7 +47,11 @@ import {
   AuthSession,
   ContactInquiry,
   Course,
+  CourseAccessGrant,
+  CourseAccessStatus,
   CourseId,
+  CourseMaterialKind,
+  CourseRestrictedMaterial,
   LessonSession,
   LessonType,
   ManualPayment,
@@ -84,6 +89,7 @@ interface AcademyContextValue {
     privateInfo: { phone: string; ageGroup?: string; learningLevel?: string }
   ) => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<AuthSession>;
+  resetPassword: (email: string) => Promise<void>;
   resendVerificationEmail: () => Promise<void>;
   refreshAuthUser: () => Promise<void>;
   saveStudentProfile: (payload: {
@@ -95,6 +101,8 @@ interface AcademyContextValue {
   logout: () => Promise<void>;
   coursesCatalog: Course[];
   enrollments: StudentEnrollment[];
+  courseAccessGrants: CourseAccessGrant[];
+  courseMaterials: Partial<Record<CourseId, CourseRestrictedMaterial[]>>;
   teachers: TeacherApplication[];
   allUsers: UserProfileRecord[];
   sessions: LessonSession[];
@@ -135,7 +143,25 @@ interface AcademyContextValue {
     timeLabel: string,
     lessonType?: LessonType,
     extraStudentIds?: string[],
-    combinedStudentLabel?: string
+    combinedStudentLabel?: string,
+    subscriptionWindow?: {
+      startsAtDate?: string;
+      expiresAtDate?: string;
+    }
+  ) => Promise<void>;
+  activateCourseSubscription: (payload: {
+    enrollmentId: string;
+    totalLessons?: number;
+    startsAtDate?: string;
+    expiresAtDate?: string | null;
+    amountEgp?: number;
+    paymentMethod?: ManualPaymentMethod;
+    referenceNote?: string;
+  }) => Promise<void>;
+  suspendCourseSubscription: (
+    enrollmentId: string,
+    newStatus?: 'suspended' | 'expired',
+    reason?: string
   ) => Promise<void>;
   rejectEnrollment: (enrollmentId: string, reason?: string) => Promise<void>;
   scheduleLessonForEnrollment: (payload: {
@@ -159,9 +185,25 @@ interface AcademyContextValue {
     amountEgp: number;
     paymentMethod: ManualPaymentMethod;
     referenceNote: string;
+    startsAtDate?: string;
+    expiresAtDate?: string | null;
+    totalLessons?: number;
   }) => Promise<void>;
   syncDefaultCoursesToFirestore: () => Promise<void>;
   toggleCourseActive: (courseId: CourseId, active: boolean) => Promise<void>;
+  saveCourseMaterial: (payload: {
+    id?: string;
+    courseId: CourseId;
+    title: string;
+    moduleNumber: string;
+    kind: CourseMaterialKind;
+    content: string;
+    resourceUrl?: string;
+    sortOrder?: number;
+  }) => Promise<void>;
+  deleteCourseMaterial: (courseId: CourseId, materialId: string) => Promise<void>;
+  seedDefaultCourseMaterials: (courseId?: CourseId) => Promise<number>;
+  cleanupLegacyDemoRecords: () => Promise<{ deletedCount: number }>;
   completeSessionWithNote: (
     sessionId: string,
     attendanceStatus: AttendanceStatus,
@@ -254,7 +296,6 @@ interface AcademyContextValue {
     notes?: string;
   }) => Promise<void>;
   incrementDailyMemorizedCount: (versesDelta?: number) => Promise<void>;
-  seedDemoRecordsAsAdmin: (demoStudentUid: string, demoTeacherUid: string) => Promise<void>;
   enrollmentDrawerCourseId: CourseId | null;
   openEnrollmentDrawer: (courseId: CourseId) => void;
   closeEnrollmentDrawer: () => void;
@@ -265,13 +306,20 @@ const LOCAL_QURAN_STATE_KEY = 'iqra_wa_rattil_quran_state_v2';
 const LOCAL_QURAN_BOOKMARKS_KEY = 'iqra_wa_rattil_quran_bookmarks_v2';
 const LOCAL_QURAN_REVISIONS_KEY = 'iqra_wa_rattil_quran_revisions_v2';
 
-export const DEMO_STUDENT_EMAIL = 'student@iqraarattil.com';
-export const DEMO_TEACHER_EMAIL = 'teacher@iqraarattil.com';
-
-export function isDemoEmail(email?: string | null): boolean {
-  if (!email) return false;
-  const normalized = email.trim().toLowerCase();
-  return normalized === DEMO_STUDENT_EMAIL || normalized === DEMO_TEACHER_EMAIL;
+export function isCourseAccessCurrentlyValid(grant?: CourseAccessGrant | null): boolean {
+  if (!grant) return false;
+  if (grant.status !== 'active' || grant.paymentStatus !== 'paid_manual') return false;
+  if (grant.remainingLessons <= 0) return false;
+  const now = Date.now();
+  if (grant.startsAt) {
+    const startMs = Date.parse(grant.startsAt);
+    if (Number.isFinite(startMs) && startMs > now) return false;
+  }
+  if (grant.expiresAt) {
+    const expMs = Date.parse(grant.expiresAt);
+    if (Number.isFinite(expMs) && expMs <= now) return false;
+  }
+  return true;
 }
 
 function getTodayDateString(): string {
@@ -341,6 +389,28 @@ function formatTs(val: unknown): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function formatIsoOptional(val: unknown): string | undefined {
+  if (val instanceof Timestamp) {
+    return val.toDate().toISOString();
+  }
+  if (typeof val === 'string' && val.trim()) {
+    const parsed = Date.parse(val);
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : undefined;
+  }
+  return undefined;
+}
+
+function dateInputToTimestamp(dateStr?: string | null, endOfDay = false): Timestamp | null {
+  if (!dateStr || !dateStr.trim()) return null;
+  const trimmed = dateStr.trim();
+  const isoCandidate = trimmed.includes('T')
+    ? trimmed
+    : `${trimmed}T${endOfDay ? '23:59:59.999Z' : '00:00:00.000Z'}`;
+  const parsed = Date.parse(isoCandidate);
+  if (!Number.isFinite(parsed)) return null;
+  return Timestamp.fromDate(new Date(parsed));
+}
+
 export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const initialHash = parseHash();
   const [route, setRoute] = useState<PageRoute>(initialHash.route);
@@ -358,6 +428,8 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const [coursesCatalog, setCoursesCatalog] = useState<Course[]>(COURSES);
   const [enrollments, setEnrollments] = useState<StudentEnrollment[]>([]);
+  const [courseAccessGrants, setCourseAccessGrants] = useState<CourseAccessGrant[]>([]);
+  const [courseMaterials, setCourseMaterials] = useState<Partial<Record<CourseId, CourseRestrictedMaterial[]>>>({});
   const [teachers, setTeachers] = useState<TeacherApplication[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfileRecord[]>([]);
   const [sessions, setSessions] = useState<LessonSession[]>([]);
@@ -458,18 +530,15 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   // Resolve Auth + RBAC role cleanly
   const resolveUserSession = async (user: User): Promise<AuthSession> => {
-    const demoAccount = isDemoEmail(user.email);
     let isAdminUser = false;
-    if (!demoAccount) {
-      if (user.emailVerified && user.email === BOOTSTRAPPED_ADMIN_EMAIL) {
-        isAdminUser = true;
-      } else if (user.emailVerified) {
-        try {
-          const adminSnap = await getDoc(doc(db, 'admins', user.uid));
-          if (adminSnap.exists()) isAdminUser = true;
-        } catch {
-          // not an admin
-        }
+    if (user.emailVerified && user.email === BOOTSTRAPPED_ADMIN_EMAIL) {
+      isAdminUser = true;
+    } else if (user.emailVerified) {
+      try {
+        const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+        if (adminSnap.exists()) isAdminUser = true;
+      } catch {
+        // not an admin
       }
     }
 
@@ -483,7 +552,6 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
           displayName: d.displayName,
           role: d.role,
           accountStatus: d.accountStatus,
-          isDemo: Boolean(d.isDemo),
           createdAt: formatTs(d.createdAt),
           updatedAt: formatTs(d.updatedAt),
         };
@@ -514,17 +582,13 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
-    const fallbackRole =
-      user.email?.trim().toLowerCase() === DEMO_TEACHER_EMAIL ? 'teacher' : 'student';
-
     const session: AuthSession = {
       uid: user.uid,
-      role: isAdminUser ? 'admin' : profile?.role ?? fallbackRole,
+      role: isAdminUser ? 'admin' : profile?.role ?? 'student',
       name: profile?.displayName || user.displayName || user.email?.split('@')[0] || 'مستخدم',
       email: user.email || '',
       emailVerified: user.emailVerified,
-      accountStatus: isAdminUser ? 'approved' : profile?.accountStatus ?? 'approved',
-      isDemo: demoAccount || Boolean(profile?.isDemo),
+      accountStatus: isAdminUser ? 'approved' : profile?.accountStatus ?? 'pending',
     };
     setAuthSession(session);
     return session;
@@ -539,6 +603,8 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setUserPrivateInfo(null);
         setMyTeacherApp(null);
         setEnrollments([]);
+        setCourseAccessGrants([]);
+        setCourseMaterials({});
         setTeachers([]);
         setAllUsers([]);
         setSessions([]);
@@ -554,6 +620,57 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return unsub;
   }, []);
 
+  const mapEnrollmentDoc = (d: { id: string; data: () => Record<string, any> }): StudentEnrollment => {
+    const x = d.data();
+    return {
+      id: d.id,
+      studentId: x.studentId,
+      studentName: x.studentName,
+      studentEmail: x.studentEmail,
+      studentPhone: x.studentPhone,
+      ageGroup: x.ageGroup,
+      courseId: x.courseId,
+      currentLevel: x.currentLevel,
+      preferredSchedule: x.preferredSchedule,
+      notes: x.notes ?? '',
+      status: x.status,
+      assignedTeacherId: x.assignedTeacherId || undefined,
+      assignedTeacherName: x.assignedTeacherName || undefined,
+      totalLessonsAllocated: x.totalLessonsAllocated ?? 10,
+      lessonsCompleted: x.lessonsCompleted ?? 0,
+      remainingLessons: x.remainingLessons ?? 10,
+      paymentStatus: x.paymentStatus ?? 'unpaid',
+      accessActive: typeof x.accessActive === 'boolean' ? x.accessActive : x.paymentStatus === 'paid_manual',
+      subscriptionStartAt: formatIsoOptional(x.subscriptionStartAt),
+      subscriptionExpiresAt: formatIsoOptional(x.subscriptionExpiresAt),
+      firstLessonDate: x.firstLessonDate || undefined,
+      firstLessonTime: x.firstLessonTime || undefined,
+      createdAt: formatTs(x.createdAt),
+      updatedAt: formatTs(x.updatedAt),
+    };
+  };
+
+  const mapCourseAccessDoc = (d: { id: string; data: () => Record<string, any> }): CourseAccessGrant => {
+    const x = d.data();
+    return {
+      id: d.id,
+      studentId: x.studentId,
+      courseId: x.courseId,
+      enrollmentId: x.enrollmentId,
+      assignedTeacherId: x.assignedTeacherId || undefined,
+      status: (x.status as CourseAccessStatus) || 'suspended',
+      paymentStatus: x.paymentStatus || 'unpaid',
+      totalLessons: x.totalLessons ?? 10,
+      lessonsCompleted: x.lessonsCompleted ?? 0,
+      remainingLessons: x.remainingLessons ?? 0,
+      startsAt: formatIsoOptional(x.startsAt),
+      expiresAt: formatIsoOptional(x.expiresAt),
+      updatedByUid: x.updatedByUid || '',
+      createdAt: formatTs(x.createdAt),
+      updatedAt: formatTs(x.updatedAt),
+    };
+  };
+
   // Scoped Firestore listeners gated on authReady + verified user + role
   useEffect(() => {
     if (!authReady || !firebaseUser || !authSession || !firebaseUser.emailVerified) {
@@ -564,41 +681,60 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const role = authSession.role;
     const unsubs: (() => void)[] = [];
 
+    // Keep caller's own user profile in sync so admin approval/suspension takes effect immediately
+    if (role !== 'admin') {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'users', uid),
+          (snap) => {
+            if (snap.exists()) {
+              const d = snap.data();
+              const nextProfile: UserProfileRecord = {
+                uid: d.uid,
+                displayName: d.displayName,
+                role: d.role,
+                accountStatus: d.accountStatus,
+                createdAt: formatTs(d.createdAt),
+                updatedAt: formatTs(d.updatedAt),
+              };
+              setUserProfile(nextProfile);
+              setAuthSession((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      role: nextProfile.role,
+                      name: nextProfile.displayName || prev.name,
+                      accountStatus: nextProfile.accountStatus,
+                    }
+                  : prev
+              );
+            }
+          },
+          () => {
+            // user profile doc may not exist until completed
+          }
+        )
+      );
+    }
+
     if (role === 'admin') {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'enrollments'), limit(50)),
+          query(collection(db, 'enrollments'), limit(100)),
           (snap) => {
-            setEnrollments(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  id: d.id,
-                  studentId: x.studentId,
-                  studentName: x.studentName,
-                  studentEmail: x.studentEmail,
-                  studentPhone: x.studentPhone,
-                  ageGroup: x.ageGroup,
-                  courseId: x.courseId,
-                  currentLevel: x.currentLevel,
-                  preferredSchedule: x.preferredSchedule,
-                  notes: x.notes ?? '',
-                  status: x.status,
-                  assignedTeacherId: x.assignedTeacherId || undefined,
-                  assignedTeacherName: x.assignedTeacherName || undefined,
-                  totalLessonsAllocated: x.totalLessonsAllocated ?? 10,
-                  lessonsCompleted: x.lessonsCompleted ?? 0,
-                  remainingLessons: x.remainingLessons ?? 10,
-                  paymentStatus: x.paymentStatus ?? 'unpaid',
-                  firstLessonDate: x.firstLessonDate || undefined,
-                  firstLessonTime: x.firstLessonTime || undefined,
-                  createdAt: formatTs(x.createdAt),
-                  updatedAt: formatTs(x.updatedAt),
-                };
-              })
-            );
+            setEnrollments(snap.docs.map(mapEnrollmentDoc));
           },
           (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'courseAccess'), limit(100)),
+          (snap) => {
+            setCourseAccessGrants(snap.docs.map(mapCourseAccessDoc));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'courseAccess')
         )
       );
 
@@ -769,7 +905,6 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         )
       );
     } else if (role === 'teacher') {
-      const isDemoUser = Boolean(authSession.isDemo);
       unsubs.push(
         onSnapshot(
           doc(db, 'teacherApplications', uid),
@@ -790,7 +925,6 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 availabilityWindows: x.availabilityWindows ?? [],
                 status: x.status,
                 interviewDate: x.interviewDate || undefined,
-                isDemo: Boolean(x.isDemo),
                 createdAt: formatTs(x.createdAt),
               });
             } else {
@@ -801,255 +935,190 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         )
       );
 
-      unsubs.push(
-        onSnapshot(
-          isDemoUser
-            ? query(
-                collection(db, 'enrollments'),
-                where('assignedTeacherId', '==', uid),
-                where('isDemo', '==', true),
-                limit(50)
-              )
-            : query(collection(db, 'enrollments'), where('assignedTeacherId', '==', uid), limit(50)),
-          (snap) => {
-            setEnrollments(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  id: d.id,
-                  studentId: x.studentId,
-                  studentName: x.studentName,
-                  studentEmail: x.studentEmail,
-                  studentPhone: x.studentPhone,
-                  ageGroup: x.ageGroup,
-                  courseId: x.courseId,
-                  currentLevel: x.currentLevel,
-                  preferredSchedule: x.preferredSchedule,
-                  notes: x.notes ?? '',
-                  status: x.status,
-                  assignedTeacherId: x.assignedTeacherId,
-                  assignedTeacherName: x.assignedTeacherName,
-                  totalLessonsAllocated: x.totalLessonsAllocated ?? 10,
-                  lessonsCompleted: x.lessonsCompleted ?? 0,
-                  remainingLessons: x.remainingLessons ?? 10,
-                  paymentStatus: x.paymentStatus ?? 'unpaid',
-                  firstLessonDate: x.firstLessonDate,
-                  firstLessonTime: x.firstLessonTime,
-                  isDemo: Boolean(x.isDemo),
-                  createdAt: formatTs(x.createdAt),
-                };
-              })
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
-        )
-      );
-
-      unsubs.push(
-        onSnapshot(
-          isDemoUser
-            ? query(
-                collection(db, 'lessons'),
-                where('teacherId', '==', uid),
-                where('isDemo', '==', true),
-                limit(50)
-              )
-            : query(collection(db, 'lessons'), where('teacherId', '==', uid), limit(50)),
-          (snap) => {
-            setSessions(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  id: d.id,
-                  enrollmentId: x.enrollmentId,
-                  studentId: x.studentId,
-                  studentIds: Array.isArray(x.studentIds) ? x.studentIds : [x.studentId],
-                  studentName: x.studentName,
-                  teacherId: x.teacherId,
-                  teacherName: x.teacherName,
-                  courseId: x.courseId,
-                  lessonType: x.lessonType === 'group' ? 'group' : 'one_to_one',
-                  agoraChannel: x.agoraChannel || sanitizeId(`iqra_${d.id}`).slice(0, 64),
-                  lessonTitle: x.lessonTitle,
-                  lessonNumber: x.lessonNumber ?? 1,
-                  dateLabel: x.dateLabel,
-                  timeLabel: x.timeLabel,
-                  meetingUrl: x.meetingUrl || undefined,
-                  status: x.status,
-                  attendanceStatus: x.attendanceStatus ?? 'pending',
-                  startedAt: x.startedAt ? formatTs(x.startedAt) : undefined,
-                  endedAt: x.endedAt ? formatTs(x.endedAt) : undefined,
-                  durationMinutes: typeof x.durationMinutes === 'number' ? x.durationMinutes : undefined,
-                  tajweedNote: x.tajweedNote || undefined,
-                  nextAssignment: x.nextAssignment || undefined,
-                  evaluationScore: x.evaluationScore || undefined,
-                  isDemo: Boolean(x.isDemo),
-                  createdAt: formatTs(x.createdAt),
-                };
-              })
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'lessons')
-        )
-      );
-    } else {
-      // Student listeners
-      const isDemoUser = Boolean(authSession.isDemo);
-      unsubs.push(
-        onSnapshot(
-          isDemoUser
-            ? query(
-                collection(db, 'enrollments'),
-                where('studentId', '==', uid),
-                where('isDemo', '==', true),
-                limit(25)
-              )
-            : query(collection(db, 'enrollments'), where('studentId', '==', uid), limit(25)),
-          (snap) => {
-            setEnrollments(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  id: d.id,
-                  studentId: x.studentId,
-                  studentName: x.studentName,
-                  studentEmail: x.studentEmail,
-                  studentPhone: x.studentPhone,
-                  ageGroup: x.ageGroup,
-                  courseId: x.courseId,
-                  currentLevel: x.currentLevel,
-                  preferredSchedule: x.preferredSchedule,
-                  notes: x.notes ?? '',
-                  status: x.status,
-                  assignedTeacherId: x.assignedTeacherId || undefined,
-                  assignedTeacherName: x.assignedTeacherName || undefined,
-                  totalLessonsAllocated: x.totalLessonsAllocated ?? 10,
-                  lessonsCompleted: x.lessonsCompleted ?? 0,
-                  remainingLessons: x.remainingLessons ?? 10,
-                  paymentStatus: x.paymentStatus ?? 'unpaid',
-                  firstLessonDate: x.firstLessonDate || undefined,
-                  firstLessonTime: x.firstLessonTime || undefined,
-                  isDemo: Boolean(x.isDemo),
-                  createdAt: formatTs(x.createdAt),
-                };
-              })
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
-        )
-      );
-
-      const studentLessonSources = {
-        direct: new Map<string, LessonSession>(),
-        group: new Map<string, LessonSession>(),
-      };
-
-      const mergeStudentLessons = () => {
-        const merged = new Map<string, LessonSession>();
-        studentLessonSources.direct.forEach((v, k) => merged.set(k, v));
-        studentLessonSources.group.forEach((v, k) => merged.set(k, v));
-        setSessions(Array.from(merged.values()));
-      };
-
-      const mapLessonDoc = (d: { id: string; data: () => Record<string, any> }): LessonSession => {
-        const x = d.data();
-        return {
-          id: d.id,
-          enrollmentId: x.enrollmentId,
-          studentId: x.studentId,
-          studentIds: Array.isArray(x.studentIds) ? x.studentIds : [x.studentId],
-          studentName: x.studentName,
-          teacherId: x.teacherId,
-          teacherName: x.teacherName,
-          courseId: x.courseId,
-          lessonType: x.lessonType === 'group' ? 'group' : 'one_to_one',
-          agoraChannel: x.agoraChannel || sanitizeId(`iqra_${d.id}`).slice(0, 64),
-          lessonTitle: x.lessonTitle,
-          lessonNumber: x.lessonNumber ?? 1,
-          dateLabel: x.dateLabel,
-          timeLabel: x.timeLabel,
-          meetingUrl: x.meetingUrl || undefined,
-          status: x.status,
-          attendanceStatus: x.attendanceStatus ?? 'pending',
-          startedAt: x.startedAt ? formatTs(x.startedAt) : undefined,
-          endedAt: x.endedAt ? formatTs(x.endedAt) : undefined,
-          durationMinutes: typeof x.durationMinutes === 'number' ? x.durationMinutes : undefined,
-          tajweedNote: x.tajweedNote || undefined,
-          nextAssignment: x.nextAssignment || undefined,
-          evaluationScore: x.evaluationScore || undefined,
-          isDemo: Boolean(x.isDemo),
-          createdAt: formatTs(x.createdAt),
-        };
-      };
-
-      unsubs.push(
-        onSnapshot(
-          isDemoUser
-            ? query(
-                collection(db, 'lessons'),
-                where('studentId', '==', uid),
-                where('isDemo', '==', true),
-                limit(50)
-              )
-            : query(collection(db, 'lessons'), where('studentId', '==', uid), limit(50)),
-          (snap) => {
-            studentLessonSources.direct.clear();
-            snap.docs.forEach((d) => studentLessonSources.direct.set(d.id, mapLessonDoc(d)));
-            mergeStudentLessons();
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'lessons')
-        )
-      );
-
-      unsubs.push(
-        onSnapshot(
-          isDemoUser
-            ? query(
-                collection(db, 'lessons'),
-                where('studentIds', 'array-contains', uid),
-                where('isDemo', '==', true),
-                limit(50)
-              )
-            : query(collection(db, 'lessons'), where('studentIds', 'array-contains', uid), limit(50)),
-          (snap) => {
-            studentLessonSources.group.clear();
-            snap.docs.forEach((d) => studentLessonSources.group.set(d.id, mapLessonDoc(d)));
-            mergeStudentLessons();
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'lessons')
-        )
-      );
-
-      if (!isDemoUser) {
+      if (authSession.accountStatus === 'approved') {
         unsubs.push(
           onSnapshot(
-            query(collection(db, 'payments'), where('studentId', '==', uid), limit(25)),
+            query(collection(db, 'enrollments'), where('assignedTeacherId', '==', uid), limit(50)),
             (snap) => {
-              setPayments(
+              setEnrollments(snap.docs.map(mapEnrollmentDoc));
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
+          )
+        );
+
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'courseAccess'), where('assignedTeacherId', '==', uid), limit(50)),
+            (snap) => {
+              setCourseAccessGrants(snap.docs.map(mapCourseAccessDoc));
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'courseAccess')
+          )
+        );
+
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'lessons'), where('teacherId', '==', uid), limit(50)),
+            (snap) => {
+              setSessions(
                 snap.docs.map((d) => {
                   const x = d.data();
                   return {
                     id: d.id,
                     enrollmentId: x.enrollmentId,
                     studentId: x.studentId,
+                    studentIds: Array.isArray(x.studentIds) ? x.studentIds : [x.studentId],
                     studentName: x.studentName,
+                    teacherId: x.teacherId,
+                    teacherName: x.teacherName,
                     courseId: x.courseId,
-                    amountEgp: x.amountEgp,
-                    paymentMethod: x.paymentMethod,
-                    referenceNote: x.referenceNote || undefined,
-                    recordedByUid: x.recordedByUid,
-                    recordedByEmail: x.recordedByEmail,
+                    lessonType: x.lessonType === 'group' ? 'group' : 'one_to_one',
+                    agoraChannel: x.agoraChannel || sanitizeId(`iqra_${d.id}`).slice(0, 64),
+                    lessonTitle: x.lessonTitle,
+                    lessonNumber: x.lessonNumber ?? 1,
+                    dateLabel: x.dateLabel,
+                    timeLabel: x.timeLabel,
+                    meetingUrl: x.meetingUrl || undefined,
+                    status: x.status,
+                    attendanceStatus: x.attendanceStatus ?? 'pending',
+                    startedAt: x.startedAt ? formatTs(x.startedAt) : undefined,
+                    endedAt: x.endedAt ? formatTs(x.endedAt) : undefined,
+                    durationMinutes: typeof x.durationMinutes === 'number' ? x.durationMinutes : undefined,
+                    tajweedNote: x.tajweedNote || undefined,
+                    nextAssignment: x.nextAssignment || undefined,
+                    evaluationScore: x.evaluationScore || undefined,
                     createdAt: formatTs(x.createdAt),
                   };
                 })
               );
             },
-            (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
+            (err) => handleFirestoreError(err, OperationType.LIST, 'lessons')
           )
         );
       } else {
-        setPayments([]);
+        setEnrollments([]);
+        setCourseAccessGrants([]);
+        setSessions([]);
       }
+    } else {
+      // Student listeners (pending students can track their own enrollment status & courseAccess,
+      // while full lessons are only attached when approved by Admin)
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'enrollments'), where('studentId', '==', uid), limit(25)),
+          (snap) => {
+            setEnrollments(snap.docs.map(mapEnrollmentDoc));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'enrollments')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'courseAccess'), where('studentId', '==', uid), limit(25)),
+          (snap) => {
+            setCourseAccessGrants(snap.docs.map(mapCourseAccessDoc));
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'courseAccess')
+        )
+      );
+
+      if (authSession.accountStatus === 'approved') {
+        const studentLessonSources = {
+          direct: new Map<string, LessonSession>(),
+          group: new Map<string, LessonSession>(),
+        };
+
+        const mergeStudentLessons = () => {
+          const merged = new Map<string, LessonSession>();
+          studentLessonSources.direct.forEach((v, k) => merged.set(k, v));
+          studentLessonSources.group.forEach((v, k) => merged.set(k, v));
+          setSessions(Array.from(merged.values()));
+        };
+
+        const mapLessonDoc = (d: { id: string; data: () => Record<string, any> }): LessonSession => {
+          const x = d.data();
+          return {
+            id: d.id,
+            enrollmentId: x.enrollmentId,
+            studentId: x.studentId,
+            studentIds: Array.isArray(x.studentIds) ? x.studentIds : [x.studentId],
+            studentName: x.studentName,
+            teacherId: x.teacherId,
+            teacherName: x.teacherName,
+            courseId: x.courseId,
+            lessonType: x.lessonType === 'group' ? 'group' : 'one_to_one',
+            agoraChannel: x.agoraChannel || sanitizeId(`iqra_${d.id}`).slice(0, 64),
+            lessonTitle: x.lessonTitle,
+            lessonNumber: x.lessonNumber ?? 1,
+            dateLabel: x.dateLabel,
+            timeLabel: x.timeLabel,
+            meetingUrl: x.meetingUrl || undefined,
+            status: x.status,
+            attendanceStatus: x.attendanceStatus ?? 'pending',
+            startedAt: x.startedAt ? formatTs(x.startedAt) : undefined,
+            endedAt: x.endedAt ? formatTs(x.endedAt) : undefined,
+            durationMinutes: typeof x.durationMinutes === 'number' ? x.durationMinutes : undefined,
+            tajweedNote: x.tajweedNote || undefined,
+            nextAssignment: x.nextAssignment || undefined,
+            evaluationScore: x.evaluationScore || undefined,
+            createdAt: formatTs(x.createdAt),
+          };
+        };
+
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'lessons'), where('studentId', '==', uid), limit(50)),
+            (snap) => {
+              studentLessonSources.direct.clear();
+              snap.docs.forEach((d) => studentLessonSources.direct.set(d.id, mapLessonDoc(d)));
+              mergeStudentLessons();
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'lessons')
+          )
+        );
+
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'lessons'), where('studentIds', 'array-contains', uid), limit(50)),
+            (snap) => {
+              studentLessonSources.group.clear();
+              snap.docs.forEach((d) => studentLessonSources.group.set(d.id, mapLessonDoc(d)));
+              mergeStudentLessons();
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'lessons')
+          )
+        );
+      } else {
+        setSessions([]);
+      }
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'payments'), where('studentId', '==', uid), limit(25)),
+          (snap) => {
+            setPayments(
+              snap.docs.map((d) => {
+                const x = d.data();
+                return {
+                  id: d.id,
+                  enrollmentId: x.enrollmentId,
+                  studentId: x.studentId,
+                  studentName: x.studentName,
+                  courseId: x.courseId,
+                  amountEgp: x.amountEgp,
+                  paymentMethod: x.paymentMethod,
+                  referenceNote: x.referenceNote || undefined,
+                  recordedByUid: x.recordedByUid,
+                  recordedByEmail: x.recordedByEmail,
+                  createdAt: formatTs(x.createdAt),
+                };
+              })
+            );
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
+        )
+      );
     }
 
     // Per-user Quran memorization progress (all 114 surahs + verse-level arrays)
@@ -1192,7 +1261,87 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, firebaseUser, authSession]);
+  }, [authReady, firebaseUser, authSession?.uid, authSession?.role, authSession?.accountStatus, authSession?.emailVerified]);
+
+  // Independent per-course protected materials subscription:
+  // ONLY subscribes to courses/{courseId}/materials when the verified user has active permission for THAT specific courseId.
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !authSession || !firebaseUser.emailVerified) {
+      setCourseMaterials({});
+      return;
+    }
+
+    const courseIds: CourseId[] = ['noor-albayan', 'tuhfat-alatfal', 'tajweed-correction'];
+    const entitledCourses = courseIds.filter((courseId) => {
+      if (authSession.role === 'admin') return true;
+      if (authSession.accountStatus !== 'approved') return false;
+      if (authSession.role === 'teacher') {
+        return (
+          myTeacherApp?.status === 'approved' &&
+          Array.isArray(myTeacherApp.specialties) &&
+          myTeacherApp.specialties.includes(courseId)
+        );
+      }
+      return courseAccessGrants.some(
+        (grant) => grant.courseId === courseId && isCourseAccessCurrentlyValid(grant)
+      );
+    });
+
+    const unsubs: (() => void)[] = [];
+    setCourseMaterials((prev) => {
+      const next: Partial<Record<CourseId, CourseRestrictedMaterial[]>> = {};
+      for (const cid of entitledCourses) {
+        if (prev[cid]) next[cid] = prev[cid];
+      }
+      return next;
+    });
+
+    for (const courseId of entitledCourses) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'courses', courseId, 'materials'), orderBy('sortOrder', 'asc'), limit(40)),
+          (snap) => {
+            const list: CourseRestrictedMaterial[] = snap.docs.map((d) => {
+              const x = d.data();
+              return {
+                id: d.id,
+                courseId: (x.courseId as CourseId) || courseId,
+                title: x.title,
+                moduleNumber: x.moduleNumber || '01',
+                kind: (x.kind as CourseMaterialKind) || 'lesson_guide',
+                content: x.content,
+                resourceUrl: x.resourceUrl || undefined,
+                sortOrder: typeof x.sortOrder === 'number' ? x.sortOrder : 1,
+                updatedByUid: x.updatedByUid || '',
+                createdAt: formatTs(x.createdAt),
+                updatedAt: formatTs(x.updatedAt),
+              };
+            });
+            setCourseMaterials((prev) => ({ ...prev, [courseId]: list }));
+          },
+          () => {
+            // Permission revoked / subscription expired mid-session -> lock locally immediately
+            setCourseMaterials((prev) => {
+              const copy = { ...prev };
+              delete copy[courseId];
+              return copy;
+            });
+          }
+        )
+      );
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [
+    authReady,
+    firebaseUser,
+    authSession,
+    myTeacherApp?.status,
+    myTeacherApp?.specialties,
+    courseAccessGrants,
+  ]);
 
   const navigate = (nextRoute: PageRoute, courseId?: CourseId) => {
     if (courseId) setSelectedCourseId(courseId);
@@ -1214,7 +1363,6 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const userRef = doc(db, 'users', user.uid);
     const existingSnap = await getDoc(userRef);
     const safeName = clampString(displayName, 2, 100, 'مستخدم');
-    const demoAccount = isDemoEmail(user.email);
 
     if (!existingSnap.exists()) {
       try {
@@ -1223,8 +1371,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
           uid: user.uid,
           displayName: safeName,
           role,
-          accountStatus: role === 'student' ? 'approved' : 'pending',
-          ...(demoAccount ? { isDemo: true } : {}),
+          accountStatus: 'pending',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -1279,6 +1426,14 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const loginWithEmail = async (email: string, password: string): Promise<AuthSession> => {
     const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
     return resolveUserSession(cred.user);
+  };
+
+  const resetPassword = async (email: string): Promise<void> => {
+    const cleaned = email.trim();
+    if (!cleaned || !cleaned.includes('@')) {
+      throw new Error('يرجى إدخال بريد إلكتروني صحيح لاستعادة كلمة المرور.');
+    }
+    await sendPasswordResetEmail(auth, cleaned);
   };
 
   const resendVerificationEmail = async () => {
@@ -1377,7 +1532,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       lessonsCompleted: 0,
       remainingLessons: quota.totalLessons,
       paymentStatus: 'unpaid' as const,
-      ...(isDemoEmail(firebaseUser.email) ? { isDemo: true } : {}),
+      accessActive: false,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -1432,7 +1587,6 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         availabilityWindows.length > 0 ? availabilityWindows : ['المساء (6:00 - 10:00)'],
       recitationNote: clampString(payload.recitationNote, 0, 500),
       status: 'pending_interview' as const,
-      ...(isDemoEmail(firebaseUser.email) ? { isDemo: true } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -1497,7 +1651,11 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     timeLabel: string,
     lessonType: LessonType = 'one_to_one',
     extraStudentIds: string[] = [],
-    combinedStudentLabel?: string
+    combinedStudentLabel?: string,
+    subscriptionWindow?: {
+      startsAtDate?: string;
+      expiresAtDate?: string;
+    }
   ) => {
     if (!firebaseUser || authSession?.role !== 'admin') {
       throw new Error('عملية مخصصة للإدارة فقط.');
@@ -1510,17 +1668,58 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const agoraChannel = sanitizeId(`iqra_${lessonId}`).slice(0, 64);
     const uniqueStudentIds = Array.from(new Set([enr.studentId, ...extraStudentIds])).slice(0, 12);
     const resolvedType: LessonType = uniqueStudentIds.length > 1 ? 'group' : lessonType;
+    const accessId = `${enr.studentId}__${enr.courseId}`;
+    const startsTs = dateInputToTimestamp(subscriptionWindow?.startsAtDate, false) || Timestamp.now();
+    const expiresTs = dateInputToTimestamp(subscriptionWindow?.expiresAtDate, true);
+    const isPaid = enr.paymentStatus === 'paid_manual';
 
     try {
       const batch = writeBatch(db);
-      batch.update(doc(db, 'enrollments', enrollmentId), {
+      const enrollUpdate: Record<string, unknown> = {
         status: 'approved_assigned',
         assignedTeacherId: teacher.uid,
         assignedTeacherName: clampString(teacher.fullName, 2, 100),
         firstLessonDate: clampString(dateLabel, 2, 80),
         firstLessonTime: clampString(timeLabel, 2, 80),
+        accessActive: isPaid && enr.remainingLessons > 0,
+        subscriptionStartAt: startsTs,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (expiresTs) enrollUpdate.subscriptionExpiresAt = expiresTs;
+      batch.update(doc(db, 'enrollments', enrollmentId), enrollUpdate);
+
+      // Approve the student's core account when their enrollment is approved
+      const studentUserRef = doc(db, 'users', enr.studentId);
+      const studentSnap = await getDoc(studentUserRef);
+      if (studentSnap.exists() && studentSnap.data().accountStatus !== 'approved') {
+        batch.update(studentUserRef, {
+          accountStatus: 'approved',
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // Sync authoritative per-course access grant document
+      const accessPayload: Record<string, unknown> = {
+        studentId: enr.studentId,
+        courseId: enr.courseId,
+        enrollmentId: enr.id,
+        assignedTeacherId: teacher.uid,
+        status: isPaid && enr.remainingLessons > 0 ? 'active' : 'suspended',
+        paymentStatus: enr.paymentStatus,
+        totalLessons: enr.totalLessonsAllocated,
+        lessonsCompleted: enr.lessonsCompleted,
+        remainingLessons: enr.remainingLessons,
+        startsAt: startsTs,
+        expiresAt: expiresTs,
+        updatedByUid: firebaseUser.uid,
+        updatedAt: serverTimestamp(),
+      };
+      const existingAccessSnap = await getDoc(doc(db, 'courseAccess', accessId));
+      if (!existingAccessSnap.exists()) {
+        accessPayload.createdAt = serverTimestamp();
+      }
+      batch.set(doc(db, 'courseAccess', accessId), accessPayload, { merge: true });
+
       batch.set(doc(db, 'lessons', lessonId), {
         enrollmentId,
         studentId: enr.studentId,
@@ -1541,7 +1740,6 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         status: 'scheduled',
         attendanceStatus: 'pending',
         durationMinutes: 0,
-        ...(enr.isDemo ? { isDemo: true } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1558,15 +1756,169 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
+  const activateCourseSubscription = async (payload: {
+    enrollmentId: string;
+    totalLessons?: number;
+    startsAtDate?: string;
+    expiresAtDate?: string | null;
+    amountEgp?: number;
+    paymentMethod?: ManualPaymentMethod;
+    referenceNote?: string;
+  }) => {
+    if (!firebaseUser || authSession?.role !== 'admin') {
+      throw new Error('عملية مخصصة للإدارة فقط.');
+    }
+    const enr = enrollments.find((e) => e.id === payload.enrollmentId);
+    if (!enr) throw new Error('الالتحاق غير موجود.');
+
+    const accessId = `${enr.studentId}__${enr.courseId}`;
+    const totalLessons =
+      typeof payload.totalLessons === 'number' && payload.totalLessons > 0
+        ? Math.min(200, Math.round(payload.totalLessons))
+        : enr.totalLessonsAllocated;
+    const remainingLessons = Math.max(1, totalLessons - enr.lessonsCompleted);
+    const startsTs = dateInputToTimestamp(payload.startsAtDate, false) || Timestamp.now();
+    const expiresTs =
+      payload.expiresAtDate === null
+        ? null
+        : dateInputToTimestamp(payload.expiresAtDate, true);
+
+    try {
+      const batch = writeBatch(db);
+      const enrollUpdate: Record<string, unknown> = {
+        status: enr.assignedTeacherId ? 'approved_assigned' : 'approved_assigned',
+        paymentStatus: 'paid_manual',
+        accessActive: true,
+        totalLessonsAllocated: totalLessons,
+        remainingLessons,
+        subscriptionStartAt: startsTs,
+        subscriptionExpiresAt: expiresTs,
+        updatedAt: serverTimestamp(),
+      };
+      batch.update(doc(db, 'enrollments', enr.id), enrollUpdate);
+
+      // Ensure student account is approved upon subscription activation
+      const studentSnap = await getDoc(doc(db, 'users', enr.studentId));
+      if (studentSnap.exists() && studentSnap.data().accountStatus !== 'approved') {
+        batch.update(doc(db, 'users', enr.studentId), {
+          accountStatus: 'approved',
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const accessRef = doc(db, 'courseAccess', accessId);
+      const existingAccess = await getDoc(accessRef);
+      const accessDoc: Record<string, unknown> = {
+        studentId: enr.studentId,
+        courseId: enr.courseId,
+        enrollmentId: enr.id,
+        ...(enr.assignedTeacherId ? { assignedTeacherId: enr.assignedTeacherId } : {}),
+        status: 'active',
+        paymentStatus: 'paid_manual',
+        totalLessons,
+        lessonsCompleted: enr.lessonsCompleted,
+        remainingLessons,
+        startsAt: startsTs,
+        expiresAt: expiresTs,
+        updatedByUid: firebaseUser.uid,
+        updatedAt: serverTimestamp(),
+      };
+      if (!existingAccess.exists()) accessDoc.createdAt = serverTimestamp();
+      batch.set(accessRef, accessDoc, { merge: true });
+
+      if (typeof payload.amountEgp === 'number' && payload.amountEgp > 0) {
+        const paymentId = `pay_${Date.now()}`;
+        batch.set(doc(db, 'payments', paymentId), {
+          enrollmentId: enr.id,
+          studentId: enr.studentId,
+          studentName: clampString(enr.studentName, 2, 100),
+          courseId: enr.courseId,
+          amountEgp: payload.amountEgp,
+          paymentMethod: payload.paymentMethod || 'bank_transfer',
+          referenceNote: clampString(payload.referenceNote || '', 0, 200),
+          recordedByUid: firebaseUser.uid,
+          recordedByEmail: clampString(firebaseUser.email || '', 3, 150),
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      writeAuditEntryToBatch(
+        batch,
+        'ACTIVATE_COURSE_SUBSCRIPTION',
+        'courseAccess',
+        accessId,
+        `تفعيل اشتراك ${enr.studentName} في دورة ${enr.courseId} (${remainingLessons} حصص متبقية${payload.expiresAtDate ? ` حتى ${payload.expiresAtDate}` : ''})`
+      );
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `courseAccess/${accessId}`);
+    }
+  };
+
+  const suspendCourseSubscription = async (
+    enrollmentId: string,
+    newStatus: 'suspended' | 'expired' = 'suspended',
+    reason = 'تم إيقاف الاشتراك من الإدارة'
+  ) => {
+    if (!firebaseUser || authSession?.role !== 'admin') {
+      throw new Error('عملية مخصصة للإدارة فقط.');
+    }
+    const enr = enrollments.find((e) => e.id === enrollmentId);
+    if (!enr) throw new Error('الالتحاق غير موجود.');
+    const accessId = `${enr.studentId}__${enr.courseId}`;
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'enrollments', enr.id), {
+        accessActive: false,
+        status: newStatus === 'suspended' ? 'suspended' : enr.status,
+        notes: clampString(reason, 0, 500),
+        updatedAt: serverTimestamp(),
+      });
+      const accessRef = doc(db, 'courseAccess', accessId);
+      const accessSnap = await getDoc(accessRef);
+      if (accessSnap.exists()) {
+        batch.update(accessRef, {
+          status: newStatus,
+          updatedByUid: firebaseUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      writeAuditEntryToBatch(
+        batch,
+        newStatus === 'expired' ? 'EXPIRE_COURSE_SUBSCRIPTION' : 'SUSPEND_COURSE_SUBSCRIPTION',
+        'courseAccess',
+        accessId,
+        `إيقاف وصول ${enr.studentName} إلى دورة ${enr.courseId} (${newStatus})`
+      );
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `courseAccess/${accessId}`);
+    }
+  };
+
   const rejectEnrollment = async (enrollmentId: string, reason = 'تم رفض الطلب لعدم ملاءمة الموعد') => {
     if (!firebaseUser || authSession?.role !== 'admin') throw new Error('عملية مخصصة للإدارة فقط.');
+    const enr = enrollments.find((e) => e.id === enrollmentId);
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'enrollments', enrollmentId), {
         status: 'rejected',
+        accessActive: false,
         notes: clampString(reason, 0, 500),
         updatedAt: serverTimestamp(),
       });
+      if (enr) {
+        const accessRef = doc(db, 'courseAccess', `${enr.studentId}__${enr.courseId}`);
+        const accessSnap = await getDoc(accessRef);
+        if (accessSnap.exists()) {
+          batch.update(accessRef, {
+            status: 'suspended',
+            updatedByUid: firebaseUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
       writeAuditEntryToBatch(
         batch,
         'REJECT_ENROLLMENT',
@@ -1622,7 +1974,6 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         status: 'scheduled',
         attendanceStatus: 'pending',
         durationMinutes: 0,
-        ...(enr.isDemo || isDemoEmail(firebaseUser.email) ? { isDemo: true } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1706,11 +2057,24 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     amountEgp: number;
     paymentMethod: ManualPaymentMethod;
     referenceNote: string;
+    startsAtDate?: string;
+    expiresAtDate?: string | null;
+    totalLessons?: number;
   }) => {
     if (!firebaseUser || authSession?.role !== 'admin') throw new Error('عملية مخصصة للإدارة فقط.');
     const enr = enrollments.find((e) => e.id === payload.enrollmentId);
     if (!enr) throw new Error('الالتحاق غير موجود.');
     const paymentId = `pay_${Date.now()}`;
+    const accessId = `${enr.studentId}__${enr.courseId}`;
+    const totalLessons =
+      typeof payload.totalLessons === 'number' && payload.totalLessons > 0
+        ? Math.min(200, Math.round(payload.totalLessons))
+        : enr.totalLessonsAllocated;
+    const remainingLessons = Math.max(1, totalLessons - enr.lessonsCompleted);
+    const startsTs = dateInputToTimestamp(payload.startsAtDate, false) || Timestamp.now();
+    const expiresTs =
+      payload.expiresAtDate === null ? null : dateInputToTimestamp(payload.expiresAtDate, true);
+
     try {
       const batch = writeBatch(db);
       batch.set(doc(db, 'payments', paymentId), {
@@ -1727,14 +2091,48 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       });
       batch.update(doc(db, 'enrollments', enr.id), {
         paymentStatus: 'paid_manual',
+        accessActive: true,
+        totalLessonsAllocated: totalLessons,
+        remainingLessons,
+        subscriptionStartAt: startsTs,
+        subscriptionExpiresAt: expiresTs,
         updatedAt: serverTimestamp(),
       });
+
+      const studentSnap = await getDoc(doc(db, 'users', enr.studentId));
+      if (studentSnap.exists() && studentSnap.data().accountStatus !== 'approved') {
+        batch.update(doc(db, 'users', enr.studentId), {
+          accountStatus: 'approved',
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const accessRef = doc(db, 'courseAccess', accessId);
+      const accessSnap = await getDoc(accessRef);
+      const accessPayload: Record<string, unknown> = {
+        studentId: enr.studentId,
+        courseId: enr.courseId,
+        enrollmentId: enr.id,
+        ...(enr.assignedTeacherId ? { assignedTeacherId: enr.assignedTeacherId } : {}),
+        status: 'active',
+        paymentStatus: 'paid_manual',
+        totalLessons,
+        lessonsCompleted: enr.lessonsCompleted,
+        remainingLessons,
+        startsAt: startsTs,
+        expiresAt: expiresTs,
+        updatedByUid: firebaseUser.uid,
+        updatedAt: serverTimestamp(),
+      };
+      if (!accessSnap.exists()) accessPayload.createdAt = serverTimestamp();
+      batch.set(accessRef, accessPayload, { merge: true });
+
       writeAuditEntryToBatch(
         batch,
         'RECORD_MANUAL_PAYMENT',
         'payments',
         paymentId,
-        `تسجيل سداد يدوي بقيمة ${payload.amountEgp} ج.م للطالب ${enr.studentName} (${payload.paymentMethod})`
+        `تسجيل سداد يدوي وتفعيل اشتراك بقيمة ${payload.amountEgp} ج.م للطالب ${enr.studentName} (${payload.paymentMethod})`
       );
       await batch.commit();
     } catch (err) {
@@ -1831,8 +2229,24 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         batch.update(doc(db, 'enrollments', enr.id), {
           lessonsCompleted: enr.lessonsCompleted + 1,
           remainingLessons: enr.remainingLessons - 1,
+          ...(enr.remainingLessons - 1 <= 0 ? { accessActive: false, status: 'completed' } : {}),
           updatedAt: serverTimestamp(),
         });
+        const accessRef = doc(db, 'courseAccess', `${enr.studentId}__${enr.courseId}`);
+        const accessSnap = await getDoc(accessRef);
+        if (accessSnap.exists()) {
+          const ad = accessSnap.data();
+          const curCompleted = typeof ad.lessonsCompleted === 'number' ? ad.lessonsCompleted : enr.lessonsCompleted;
+          const curRemaining = typeof ad.remainingLessons === 'number' ? ad.remainingLessons : enr.remainingLessons;
+          if (curRemaining >= 1) {
+            batch.update(accessRef, {
+              lessonsCompleted: curCompleted + 1,
+              remainingLessons: curRemaining - 1,
+              ...(curRemaining - 1 <= 0 ? { status: 'expired' } : {}),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
       }
       await batch.commit();
     } catch (err) {
@@ -2100,44 +2514,56 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         batch.update(doc(db, 'enrollments', enr.id), {
           lessonsCompleted: enr.lessonsCompleted + 1,
           remainingLessons: enr.remainingLessons - 1,
+          ...(enr.remainingLessons - 1 <= 0 ? { accessActive: false, status: 'completed' } : {}),
           updatedAt: serverTimestamp(),
         });
+        const accessRef = doc(db, 'courseAccess', `${enr.studentId}__${enr.courseId}`);
+        const accessSnap = await getDoc(accessRef);
+        if (accessSnap.exists()) {
+          const ad = accessSnap.data();
+          const curCompleted = typeof ad.lessonsCompleted === 'number' ? ad.lessonsCompleted : enr.lessonsCompleted;
+          const curRemaining = typeof ad.remainingLessons === 'number' ? ad.remainingLessons : enr.remainingLessons;
+          if (curRemaining >= 1) {
+            batch.update(accessRef, {
+              lessonsCompleted: curCompleted + 1,
+              remainingLessons: curRemaining - 1,
+              ...(curRemaining - 1 <= 0 ? { status: 'expired' } : {}),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
       }
 
-      // Record monthly Agora participant-minutes (teacher + attending students) for production sessions
+      // Record monthly Agora participant-minutes (teacher + attending students)
       const participantFactor = Math.max(
         1,
         1 + payload.attendanceEntries.filter((e) => e.status === 'present').length
       );
       const addedMinutes = Math.min(300, Math.max(1, safeDuration * participantFactor));
-      if (!isDemoEmail(firebaseUser.email) && !ses.isDemo) {
-        const monthKey = new Date().toISOString().slice(0, 7);
-        const usageRef = doc(db, 'agoraUsage', monthKey);
-        const usageSnap = await getDoc(usageRef);
-        if (!usageSnap.exists()) {
-          batch.set(usageRef, {
-            monthKey,
-            usedMinutes: Math.min(240, addedMinutes),
-            monthlyLimitMinutes: 9500,
-            totalSessionsCount: 1,
-            alertThresholdPercent: 80,
-            hardStopEnabled: true,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          const u = usageSnap.data();
-          batch.update(usageRef, {
-            usedMinutes: (u.usedMinutes ?? 0) + addedMinutes,
-            totalSessionsCount: (u.totalSessionsCount ?? 0) + 1,
-            updatedAt: serverTimestamp(),
-          });
-        }
+      const monthKey = new Date().toISOString().slice(0, 7);
+      const usageRef = doc(db, 'agoraUsage', monthKey);
+      const usageSnap = await getDoc(usageRef);
+      if (!usageSnap.exists()) {
+        batch.set(usageRef, {
+          monthKey,
+          usedMinutes: Math.min(240, addedMinutes),
+          monthlyLimitMinutes: 9500,
+          totalSessionsCount: 1,
+          alertThresholdPercent: 80,
+          hardStopEnabled: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const u = usageSnap.data();
+        batch.update(usageRef, {
+          usedMinutes: (u.usedMinutes ?? 0) + addedMinutes,
+          totalSessionsCount: (u.totalSessionsCount ?? 0) + 1,
+          updatedAt: serverTimestamp(),
+        });
       }
 
       await batch.commit();
-      if (!isDemoEmail(firebaseUser.email) && !ses.isDemo) {
-        await reportAgoraUsageMinutes(payload.lessonId, addedMinutes, true);
-      }
+      await reportAgoraUsageMinutes(payload.lessonId, addedMinutes, true);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `lessons/${payload.lessonId}`);
     }
@@ -2557,221 +2983,122 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     await incrementDailyMemorizedCount(Math.max(1, toAyah - fromAyah + 1));
   };
 
-  const seedDemoRecordsAsAdmin = async (demoStudentUid: string, demoTeacherUid: string) => {
-    if (!firebaseUser || authSession?.role !== 'admin') {
-      throw new Error('عملية مخصصة للمسؤول فقط.');
+  const saveCourseMaterial = async (payload: {
+    id?: string;
+    courseId: CourseId;
+    title: string;
+    moduleNumber: string;
+    kind: CourseMaterialKind;
+    content: string;
+    resourceUrl?: string;
+    sortOrder?: number;
+  }) => {
+    if (!firebaseUser || (authSession?.role !== 'admin' && authSession?.role !== 'teacher')) {
+      throw new Error('إدارة المواد التعليمية متاحة للإدارة أو المعلم المعتمد فقط.');
     }
-    const sUid = sanitizeId(demoStudentUid);
-    const tUid = sanitizeId(demoTeacherUid);
-    if (!sUid || !tUid) {
-      throw new Error('يرجى إدخال معرف الطالب التجريبي ومعرف المعلم التجريبي الصحيحين.');
+    const materialId = payload.id ? sanitizeId(payload.id) : `mat_${Date.now()}`;
+    const matRef = doc(db, 'courses', payload.courseId, 'materials', materialId);
+    try {
+      const existing = await getDoc(matRef);
+      const docData: Record<string, unknown> = {
+        courseId: payload.courseId,
+        title: clampString(payload.title, 2, 160),
+        moduleNumber: clampString(payload.moduleNumber, 1, 20, '01'),
+        kind: payload.kind,
+        content: clampString(payload.content, 5, 4000),
+        ...(payload.resourceUrl ? { resourceUrl: clampString(payload.resourceUrl, 8, 500) } : {}),
+        sortOrder: typeof payload.sortOrder === 'number' ? Math.max(0, Math.round(payload.sortOrder)) : 1,
+        updatedByUid: firebaseUser.uid,
+        updatedAt: serverTimestamp(),
+      };
+      if (!existing.exists()) docData.createdAt = serverTimestamp();
+      await setDoc(matRef, docData, { merge: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `courses/${payload.courseId}/materials/${materialId}`);
     }
+  };
 
-    const today = getTodayDateString();
-    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const deleteCourseMaterial = async (courseId: CourseId, materialId: string) => {
+    if (!firebaseUser || authSession?.role !== 'admin') {
+      throw new Error('حذف المواد التعليمية مخصص للإدارة فقط.');
+    }
+    try {
+      await deleteDoc(doc(db, 'courses', courseId, 'materials', materialId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `courses/${courseId}/materials/${materialId}`);
+    }
+  };
+
+  const seedDefaultCourseMaterials = async (targetCourseId?: CourseId): Promise<number> => {
+    if (!firebaseUser || authSession?.role !== 'admin') {
+      throw new Error('نشر المواد المبدئية للدورات مخصص للإدارة فقط.');
+    }
+    const courseList: CourseId[] = targetCourseId
+      ? [targetCourseId]
+      : ['noor-albayan', 'tuhfat-alatfal', 'tajweed-correction'];
+    let count = 0;
+    try {
+      const batch = writeBatch(db);
+      for (const cid of courseList) {
+        const items = DEFAULT_COURSE_MATERIALS[cid] || [];
+        for (const item of items) {
+          batch.set(doc(db, 'courses', cid, 'materials', item.id), {
+            courseId: cid,
+            title: item.title,
+            moduleNumber: item.moduleNumber,
+            kind: item.kind,
+            content: item.content,
+            sortOrder: item.sortOrder,
+            updatedByUid: firebaseUser.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          count += 1;
+        }
+      }
+      writeAuditEntryToBatch(
+        batch,
+        'PUBLISH_COURSE_MATERIALS',
+        'courses',
+        targetCourseId || 'all',
+        `نشر ${count} من المواد المحمية في منهج الدورات`
+      );
+      await batch.commit();
+      return count;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `courses/${targetCourseId || 'all'}/materials`);
+    }
+  };
+
+  const cleanupLegacyDemoRecords = async (): Promise<{ deletedCount: number }> => {
+    if (!firebaseUser || authSession?.role !== 'admin') {
+      throw new Error('تنظيف السجلات التجريبية القديمة مخصص للإدارة فقط.');
+    }
+    const collectionsToScan = ['lessons', 'enrollments', 'teacherApplications', 'users'] as const;
+    let deletedCount = 0;
     const batch = writeBatch(db);
 
-    // 1. Demo profiles + private info
-    batch.set(doc(db, 'users', sUid), {
-      uid: sUid,
-      displayName: 'أحمد محمود (طالب تجريبي)',
-      role: 'student',
-      accountStatus: 'approved',
-      isDemo: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'users', sUid, 'private', 'info'), {
-      uid: sUid,
-      email: DEMO_STUDENT_EMAIL,
-      phone: '01099887766',
-      ageGroup: 'ناشئ (11 - 17 سنة)',
-      learningLevel: 'يحفظ جزء عمّ كاملاً ويراجع سورة الملك مع تحسين أحكام النون الساكنة.',
-      updatedAt: serverTimestamp(),
-    });
+    for (const colName of collectionsToScan) {
+      const snap = await getDocs(
+        query(collection(db, colName), where('isDemo', '==', true), limit(100))
+      );
+      snap.forEach((docSnap) => {
+        batch.delete(doc(db, colName, docSnap.id));
+        deletedCount += 1;
+      });
+    }
 
-    batch.set(doc(db, 'users', tUid), {
-      uid: tUid,
-      displayName: 'الشيخ عبد الرحمن الحسيني (معلم تجريبي)',
-      role: 'teacher',
-      accountStatus: 'approved',
-      isDemo: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'users', tUid, 'private', 'info'), {
-      uid: tUid,
-      email: DEMO_TEACHER_EMAIL,
-      phone: '01277665544',
-      updatedAt: serverTimestamp(),
-    });
-
-    // 2. Approved teacher application
-    batch.set(doc(db, 'teacherApplications', tUid), {
-      uid: tUid,
-      fullName: 'الشيخ عبد الرحمن الحسيني (معلم تجريبي)',
-      email: DEMO_TEACHER_EMAIL,
-      phone: '01277665544',
-      qualifications: 'إجازة في رواية حفص عن عاصم وشهادة تدريس نور البيان وتحفة الأطفال',
-      experienceSummary: 'خبرة تعليمية في تصحيح التلاوة وتحفيظ الناشئة وتطبيق أحكام التجويد عملياً.',
-      specialties: ['noor-albayan', 'tuhfat-alatfal', 'tajweed-correction'],
-      weeklyHours: '15 - 25 ساعة أسبوعياً',
-      availabilityWindows: ['العصر (3:00 - 6:00)', 'المساء (6:00 - 10:00)'],
-      recitationNote: 'حساب معلم تجريبي لعرض لوحة المعلم والفصول الافتراضية.',
-      status: 'approved',
-      isDemo: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    // 3. Demo enrollment
-    const demoEnrId = 'demo_enr_tajweed_1';
-    batch.set(doc(db, 'enrollments', demoEnrId), {
-      studentId: sUid,
-      studentName: 'أحمد محمود (طالب تجريبي)',
-      studentEmail: DEMO_STUDENT_EMAIL,
-      studentPhone: '01099887766',
-      ageGroup: 'ناشئ (11 - 17 سنة)',
-      courseId: 'tajweed-correction',
-      currentLevel: 'جزء عمّ مع تطبيق أحكام الإظهار والإدغام',
-      preferredSchedule: 'الفترة المسائية (6:00 - 10:00)',
-      notes: 'بيانات تجربة معزولة — دورة تصحيح التلاوة',
-      status: 'approved_assigned',
-      assignedTeacherId: tUid,
-      assignedTeacherName: 'الشيخ عبد الرحمن الحسيني (معلم تجريبي)',
-      totalLessonsAllocated: 8,
-      lessonsCompleted: 2,
-      remainingLessons: 6,
-      paymentStatus: 'paid_manual',
-      firstLessonDate: 'الأربعاء القادم',
-      firstLessonTime: '7:00 مساءً بتوقيت القاهرة',
-      isDemo: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    // 4. Upcoming + completed demo lessons
-    batch.set(doc(db, 'lessons', 'demo_lesson_upcoming_1'), {
-      enrollmentId: demoEnrId,
-      studentId: sUid,
-      studentIds: [sUid],
-      studentName: 'أحمد محمود (طالب تجريبي)',
-      teacherId: tUid,
-      teacherName: 'الشيخ عبد الرحمن الحسيني (معلم تجريبي)',
-      courseId: 'tajweed-correction',
-      lessonType: 'one_to_one',
-      agoraChannel: 'iqra_demo_lesson_upcoming_1',
-      lessonTitle: 'تسميع سورة الملك (1-15) وتطبيق الغنة',
-      lessonNumber: 3,
-      dateLabel: 'الأربعاء القادم',
-      timeLabel: '7:00 مساءً بتوقيت القاهرة',
-      status: 'scheduled',
-      attendanceStatus: 'pending',
-      durationMinutes: 0,
-      isDemo: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'lessons', 'demo_lesson_completed_1'), {
-      enrollmentId: demoEnrId,
-      studentId: sUid,
-      studentIds: [sUid],
-      studentName: 'أحمد محمود (طالب تجريبي)',
-      teacherId: tUid,
-      teacherName: 'الشيخ عبد الرحمن الحسيني (معلم تجريبي)',
-      courseId: 'tajweed-correction',
-      lessonType: 'one_to_one',
-      agoraChannel: 'iqra_demo_lesson_completed_1',
-      lessonTitle: 'مراجعة سورة النبأ وأحكام النون الساكنة',
-      lessonNumber: 1,
-      dateLabel: yesterday,
-      timeLabel: '7:00 مساءً بتوقيت القاهرة',
-      status: 'completed',
-      attendanceStatus: 'present',
-      durationMinutes: 45,
-      tajweedNote: 'التلاوة منضبطة في مخارج الحروف مع العناية بزمن الغنة في الإدغام بغنة.',
-      nextAssignment: 'مراجعة سورة الملك الآيات 1 إلى 15 خمس مرات قبل الحصة القادمة.',
-      evaluationScore: 'ممتاز',
-      isDemo: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    // 5. Demo Quran progress, state, bookmark, revision
-    batch.set(doc(db, 'users', sUid, 'quranProgress', '1'), {
-      uid: sUid,
-      surahNumber: 1,
-      status: 'memorized',
-      repetitions: 12,
-      memorizedAyahs: [1, 2, 3, 4, 5, 6, 7],
-      revisionAyahs: [],
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'users', sUid, 'quranProgress', '112'), {
-      uid: sUid,
-      surahNumber: 112,
-      status: 'memorized',
-      repetitions: 8,
-      memorizedAyahs: [1, 2, 3, 4],
-      revisionAyahs: [],
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'users', sUid, 'quranProgress', '67'), {
-      uid: sUid,
-      surahNumber: 67,
-      status: 'in_progress',
-      repetitions: 4,
-      memorizedAyahs: [1, 2, 3, 4, 5],
-      revisionAyahs: [4, 5],
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'users', sUid, 'quranState', 'profile'), {
-      uid: sUid,
-      lastSurah: 67,
-      lastAyah: 5,
-      lastPage: 562,
-      lastJuz: 29,
-      reciterId: 'ar.alafasy',
-      repeatCount: 3,
-      pauseSeconds: 2,
-      loopMode: 'single',
-      rangeStart: 1,
-      rangeEnd: 10,
-      targetVersesPerDay: 5,
-      completedToday: 3,
-      lastGoalDate: today,
-      streakDays: 4,
-      activeDates: [yesterday, today],
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'users', sUid, 'quranBookmarks', 'demo_bm_67_5'), {
-      uid: sUid,
-      surahNumber: 67,
-      ayahNumberInSurah: 5,
-      page: 562,
-      juz: 29,
-      label: 'ورد الحفظ الحالي — سورة الملك',
-      createdAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'users', sUid, 'quranRevisions', 'demo_rev_1'), {
-      uid: sUid,
-      surahNumber: 112,
-      fromAyah: 1,
-      toAyah: 4,
-      quality: 'excellent',
-      notes: 'تسميع متقن بدون أخطاء',
-      reviewedAt: serverTimestamp(),
-    });
-
-    writeAuditEntryToBatch(
-      batch,
-      'SEED_DEMO_RECORDS',
-      'users',
-      sUid,
-      `تهيئة البيانات التجريبية المعزولة للطالب (${sUid}) والمعلم (${tUid})`
-    );
-    await batch.commit();
+    if (deletedCount > 0) {
+      writeAuditEntryToBatch(
+        batch,
+        'CLEANUP_LEGACY_DEMO_DATA',
+        'system',
+        'isDemo',
+        `حذف ${deletedCount} سجل تجريبي قديم (isDemo == true) دون المساس بالبيانات الفعلية`
+      );
+      await batch.commit();
+    }
+    return { deletedCount };
   };
 
   return (
@@ -2789,12 +3116,15 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         signInWithGoogle,
         registerWithEmail,
         loginWithEmail,
+        resetPassword,
         resendVerificationEmail,
         refreshAuthUser,
         saveStudentProfile,
         logout,
         coursesCatalog,
         enrollments,
+        courseAccessGrants,
+        courseMaterials,
         teachers,
         allUsers,
         sessions,
@@ -2806,6 +3136,8 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         submitTeacherApplication,
         updateTeacherAvailability,
         assignTeacherAndSchedule,
+        activateCourseSubscription,
+        suspendCourseSubscription,
         rejectEnrollment,
         scheduleLessonForEnrollment,
         updateTeacherApplicationStatus,
@@ -2813,6 +3145,10 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         recordManualPayment,
         syncDefaultCoursesToFirestore,
         toggleCourseActive,
+        saveCourseMaterial,
+        deleteCourseMaterial,
+        seedDefaultCourseMaterials,
+        cleanupLegacyDemoRecords,
         completeSessionWithNote,
         agoraUsage,
         activeClassroomLesson,
@@ -2839,7 +3175,6 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         removeQuranBookmark,
         logQuranRevision,
         incrementDailyMemorizedCount,
-        seedDemoRecordsAsAdmin,
         enrollmentDrawerCourseId,
         openEnrollmentDrawer,
         closeEnrollmentDrawer,

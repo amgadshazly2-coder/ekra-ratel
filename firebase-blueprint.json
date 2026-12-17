@@ -9,7 +9,6 @@
         "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
         "role": { "type": "string", "enum": ["student", "teacher"] },
         "accountStatus": { "type": "string", "enum": ["pending", "approved", "suspended"] },
-        "isDemo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -56,9 +55,63 @@
       },
       "required": ["id", "title", "priceEgp", "billingType", "totalLessons", "lessonDurationMinutes", "active", "updatedAt"]
     },
+    "CourseRestrictedMaterial": {
+      "title": "CourseRestrictedMaterial",
+      "description": "Protected lesson material, curriculum notes, audio/video guide, or Quran assignment belonging to a specific course.",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string", "enum": ["noor-albayan", "tuhfat-alatfal", "tajweed-correction"] },
+        "lessonOrder": { "type": "number" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "materialType": { "type": "string", "enum": ["lesson_guide", "audio_drill", "assignment", "quran_track"] },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 1500 },
+        "resourceUrl": { "type": "string", "maxLength": 400 },
+        "quranSurahNumber": { "type": "number" },
+        "quranFromAyah": { "type": "number" },
+        "quranToAyah": { "type": "number" },
+        "published": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "lessonOrder", "title", "materialType", "summary", "published", "updatedByUid", "updatedAt"]
+    },
+    "CourseAccessGrant": {
+      "title": "CourseAccessGrant",
+      "description": "Authoritative per-student, per-course subscription grant controlled exclusively by admins (ID: {studentId}__{courseId}).",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseId": { "type": "string", "enum": ["noor-albayan", "tuhfat-alatfal", "tajweed-correction"] },
+        "enrollmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedTeacherId": { "type": "string", "maxLength": 128 },
+        "assignedTeacherName": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["active", "suspended", "expired"] },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "paid_manual"] },
+        "totalLessonsAllocated": { "type": "number" },
+        "lessonsCompleted": { "type": "number" },
+        "remainingLessons": { "type": "number" },
+        "startsAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studentId",
+        "courseId",
+        "enrollmentId",
+        "status",
+        "paymentStatus",
+        "totalLessonsAllocated",
+        "lessonsCompleted",
+        "remainingLessons",
+        "startsAt",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
     "EnrollmentRequest": {
       "title": "EnrollmentRequest",
-      "description": "Student course enrollment request, remaining lesson quota, and manual payment status.",
+      "description": "Student course enrollment request, remaining lesson quota, subscription window, and manual payment status.",
       "type": "object",
       "properties": {
         "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -70,16 +123,18 @@
         "currentLevel": { "type": "string", "minLength": 2, "maxLength": 500 },
         "preferredSchedule": { "type": "string", "minLength": 2, "maxLength": 120 },
         "notes": { "type": "string", "maxLength": 500 },
-        "status": { "type": "string", "enum": ["pending_review", "approved_assigned", "rejected", "completed"] },
+        "status": { "type": "string", "enum": ["pending_review", "approved_assigned", "rejected", "completed", "suspended"] },
         "assignedTeacherId": { "type": "string", "maxLength": 128 },
         "assignedTeacherName": { "type": "string", "maxLength": 100 },
         "totalLessonsAllocated": { "type": "number" },
         "lessonsCompleted": { "type": "number" },
         "remainingLessons": { "type": "number" },
         "paymentStatus": { "type": "string", "enum": ["unpaid", "paid_manual"] },
+        "accessActive": { "type": "boolean" },
+        "subscriptionStartAt": { "type": "string", "format": "date-time" },
+        "subscriptionExpiresAt": { "type": "string", "format": "date-time" },
         "firstLessonDate": { "type": "string", "maxLength": 80 },
         "firstLessonTime": { "type": "string", "maxLength": 80 },
-        "isDemo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -118,7 +173,6 @@
         "recitationNote": { "type": "string", "maxLength": 500 },
         "status": { "type": "string", "enum": ["pending_interview", "interview_scheduled", "approved", "rejected"] },
         "interviewDate": { "type": "string", "maxLength": 80 },
-        "isDemo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -164,7 +218,6 @@
         "tajweedNote": { "type": "string", "maxLength": 800 },
         "nextAssignment": { "type": "string", "maxLength": 400 },
         "evaluationScore": { "type": "string", "maxLength": 60 },
-        "isDemo": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -403,9 +456,17 @@
       "schema": { "$ref": "#/entities/CourseCatalogItem" },
       "description": "Publicly readable course catalog managed by admins."
     },
+    "/courses/{courseId}/materials/{materialId}": {
+      "schema": { "$ref": "#/entities/CourseRestrictedMaterial" },
+      "description": "Protected per-course curriculum lessons and materials accessible only to active paid subscribers, approved teachers, and admins."
+    },
+    "/courseAccess/{accessId}": {
+      "schema": { "$ref": "#/entities/CourseAccessGrant" },
+      "description": "Deterministic per-student per-course subscription access grants ({studentId}__{courseId})."
+    },
     "/enrollments/{enrollmentId}": {
       "schema": { "$ref": "#/entities/EnrollmentRequest" },
-      "description": "Student enrollment requests and lesson quotas."
+      "description": "Student enrollment requests, subscription dates, and lesson quotas."
     },
     "/teacherApplications/{teacherId}": {
       "schema": { "$ref": "#/entities/TeacherApplication" },

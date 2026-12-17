@@ -1,28 +1,44 @@
-# Security Specification — أكاديمية اقرأ ورتّل
+# Security Specification — أكاديمية اقرأ ورتّل (Production)
 
 ## 1. Data Invariants & RBAC Laws
-1. **No Self-Assigned Admin**: `/admins/{adminId}` is only writable by an existing verified admin (`amgadshazly2@gmail.com` or an existing `/admins/{uid}` holder). Standard users can only create `/users/{uid}` with `role` in `['student', 'teacher']`.
-2. **Teacher Pending Approval**: A user creating a `/teacherApplications/{uid}` document must set `status == 'pending_interview'` and cannot modify `status`. Only an Admin can change `status` to `'approved'`.
-3. **Enrollment Business Rules & Quota Integrity**: Creating `/enrollments/{id}` enforces `status == 'pending_review'`, `paymentStatus == 'unpaid'`, `lessonsCompleted == 0`, `assignedTeacherId == ''`, and exact lesson quota: `10` for `noor-albayan` and `tuhfat-alatfal`, `8` for monthly `tajweed-correction`.
-4. **PII Isolation**: Emails, phones, and learning levels inside `/users/{uid}/private/{infoId}` are readable only by the owner or an Admin.
-5. **Immutable Audit Trail & Payments**: `/auditLogs/{id}` and `/payments/{id}` can only be created by verified Admins and can never be updated or deleted.
-6. **Lesson Terminal Lock & Channel Isolation**: Only the assigned teacher, authorized students (`studentId` or in `studentIds`), and Admins can read `/lessons/{id}`, `/lessons/{id}/participants/*`, or `/lessons/{id}/attendance/*`. Once a lesson reaches `status == 'completed'`, teachers cannot alter it; only an Admin can override.
-7. **Server-Side Agora Token & Free-Tier Cap**: `/api/agora/token` verifies Firebase ID token (`email_verified == true`), authorizes against `/lessons/{id}` via caller Bearer identity, enforces `monthlyLimitMinutes <= 10000`, and keeps `AGORA_APP_CERTIFICATE` strictly server-side.
-8. **Strict Timestamps**: All `createdAt` / `updatedAt` / `startedAt` / `endedAt` / `reviewedAt` fields must equal `request.time`.
-9. **Private Quran Memorization & Bookmarks**: `/users/{uid}/quranProgress`, `/users/{uid}/quranState`, `/users/{uid}/quranBookmarks`, and `/users/{uid}/quranRevisions` are strictly readable and writable only by the owner (`request.auth.uid == uid`) or an Admin, with bounded field sizes and strict `uid` ownership checks.
-10. **Demo Account Isolation**: Demo accounts (`student@iqraarattil.com`, `teacher@iqraarattil.com`) can never become admins, cannot access `/admins`, `/auditLogs`, `/payments`, or `/inquiries`, cannot mutate `/agoraUsage`, and are isolated via `isDemo == true` so production users and demo users never cross-read each other's records.
+1. **No Self-Assigned Admin or Auto-Approval**:
+   - `/admins/{adminId}` is only writable by an existing verified admin (`amgadshazly2@gmail.com` or an existing `/admins/{uid}` holder).
+   - Both new **student** and **teacher** self-registrations in `/users/{uid}` MUST set `accountStatus == 'pending'` and `role in ['student', 'teacher']`. Neither students nor teachers can approve or unsuspend their own accounts.
+2. **Teacher Pending Approval**:
+   - Creating `/teacherApplications/{uid}` enforces `status == 'pending_interview'`. Teachers cannot modify `status` or access admin documents or unassigned students.
+3. **Enrollment & Per-Course Subscription Isolation**:
+   - Creating `/enrollments/{id}` enforces `status == 'pending_review'`, `paymentStatus == 'unpaid'`, `lessonsCompleted == 0`, `assignedTeacherId == ''`, and exact course quotas (`10` for `noor-albayan` and `tuhfat-alatfal`, `8` for monthly `tajweed-correction`), and rejects any suspended user.
+   - Authoritative per-course access is tracked in `/courseAccess/{studentId}__{courseId}` (writable only by Admins; teachers may only decrement `remainingLessons` by `1` during lesson completion for their assigned active student).
+   - Subscribing to one course (e.g. `noor-albayan`) NEVER unlocks another course (`tuhfat-alatfal` or `tajweed-correction`).
+   - Protected `/courses/{courseId}/materials/{materialId}` documents require `isAdmin()`, `isApprovedTeacherForCourse(uid, courseId)`, or `hasActiveCourseAccess(uid, courseId)` (`accountStatus == 'approved'`, `status == 'active'`, `paymentStatus == 'paid_manual'`, `remainingLessons > 0`, `startsAt <= request.time`, and `expiresAt == null || expiresAt > request.time`).
+4. **PII Isolation**:
+   - Emails, phones, and learning levels inside `/users/{uid}/private/{infoId}` are readable only by the owner or an Admin.
+5. **Immutable Audit Trail & Manual Payments**:
+   - `/auditLogs/{id}` and `/payments/{id}` can only be created by verified Admins and can never be updated or deleted. No online payment gateway exists.
+6. **Lesson Terminal Lock & Video Room Security**:
+   - Pending or suspended users cannot read `/lessons/{id}` or join `/lessons/{id}/participants/*`.
+   - Students can only join `/lessons/{id}/participants/*` when `hasActiveCourseAccess(uid, courseId)` holds.
+   - Once a lesson reaches `status == 'completed'`, teachers cannot alter it; only an Admin can override.
+7. **Server-Side Agora Token Verification (`POST /api/agora/token`)**:
+   - Verifies Firebase ID token (`email_verified == true`), checks `/users/{uid}.accountStatus == 'approved'`, checks teacher approval (`/teacherApplications/{uid}.status == 'approved'`), checks student's `/enrollments/{enrollmentId}` and `/courseAccess/{uid}__{courseId}` (`status == 'active'`, `paymentStatus == 'paid_manual'`, `remainingLessons > 0`, non-expired `expiresAt > now`), enforces `monthlyLimitMinutes <= 10000`, and keeps `AGORA_APP_CERTIFICATE` strictly server-side.
+8. **Strict Timestamps**:
+   - All `createdAt` / `updatedAt` / `startedAt` / `endedAt` / `reviewedAt` fields must equal `request.time`.
+9. **Private Quran Memorization & Bookmarks**:
+   - General 114-Surah Quran reading is public. Memorization progress (`/users/{uid}/quranProgress`), reading state (`quranState`), bookmarks (`quranBookmarks`), and revision logs (`quranRevisions`) are strictly readable and writable only by the owner (`request.auth.uid == uid`) or an Admin.
+10. **Zero Demo / Test Artifacts**:
+    - No demo accounts, demo bypasses, or test credentials exist in production rules, backend, or frontend.
 
-## 2. The "Dirty Dozen" Adversarial Payloads (Must All Return PERMISSION_DENIED)
-1. **Admin Privilege Escalation on Signup**: `POST /users/{uid}` with `{ role: "admin", accountStatus: "approved" }` -> Rejected (`role` must be `'student'` or `'teacher'`).
-2. **Self-Creation of Admin Marker**: `POST /admins/{uid}` by non-admin user -> Rejected (`isAdmin()` required).
-3. **Teacher Self-Approval**: `PATCH /teacherApplications/{uid}` by teacher updating `{ status: "approved" }` -> Rejected.
-4. **Student Self-Assignment & Free Quota Bypass**: `POST /enrollments/{id}` with `{ status: "approved_assigned", paymentStatus: "paid_manual", remainingLessons: 99 }` -> Rejected.
-5. **Ghost Field Injection (Shadow Update)**: `PATCH /users/{uid}` with `{ displayName: "Ali", isAdmin: true }` -> Rejected (`keys().hasOnly(...)` + `affectedKeys().hasOnly(...)`).
-6. **Email Spoofing Without Verification**: Request with `email == "amgadshazly2@gmail.com"` and `email_verified == false` -> Rejected (`isVerifiedUser()` requires `email_verified == true`).
-7. **Cross-User PII & Quran Data Read**: Student A calling `GET /users/{studentB}/private/info` or `/users/{studentB}/quranBookmarks/*` -> Rejected.
-8. **Unscoped List Query Scraping**: Student calling `list` on `/enrollments` or `/lessons` without scoping -> Rejected.
-9. **Post-Completion Grade Tampering**: Teacher updating `/lessons/{id}` when `existing().status == 'completed'` -> Rejected.
-10. **Unauthorized Classroom Entry & Fake Self-Attendance**: Unenrolled user joining `/lessons/{id}/participants/{uid}`, or enrolled student marking self `attendance` as `'present'` -> Rejected.
-11. **Agora Free-Tier Quota Bypass**: Non-admin user updating `monthlyLimitMinutes` in `/agoraUsage/{monthKey}` or lowering `usedMinutes` -> Rejected.
-12. **Client Timestamp Forgery & ID Poisoning**: Document ID > 128 chars or containing invalid symbols (`../../bad`), or `createdAt != request.time` -> Rejected.
-13. **Demo Isolation Breach**: Demo user reading non-demo `/enrollments/{id}` or `/lessons/{id}`, or attempting to write `/admins/{uid}` or `/payments/{id}` -> Rejected.
+## 2. Adversarial Payloads Matrix (Must All Return PERMISSION_DENIED)
+1. **Admin Privilege Escalation on Signup**: `POST /users/{uid}` with `{ role: "admin", accountStatus: "approved" }` -> Rejected.
+2. **Student Self-Approval Bypass**: `POST /users/{uid}` with `{ role: "student", accountStatus: "approved" }` or `PATCH /users/{uid}` setting `accountStatus: "approved"` -> Rejected.
+3. **Self-Creation of Admin Marker**: `POST /admins/{uid}` by non-admin -> Rejected.
+4. **Teacher Self-Approval**: `PATCH /teacherApplications/{uid}` setting `status: "approved"` -> Rejected.
+5. **Student Self-Assignment & Free Quota Bypass**: `POST /enrollments/{id}` with `paymentStatus: "paid_manual"` or `remainingLessons: 99`, or `POST /courseAccess/{uid}__{courseId}` by non-admin -> Rejected.
+6. **Cross-Course Content Access**: Student with active `noor-albayan` subscription attempting `GET /courses/tuhfat-alatfal/materials/*` -> Rejected.
+7. **Expired / Suspended Subscription Access**: Student whose `courseAccess` has `expiresAt <= request.time` or `status == 'suspended'` or `remainingLessons == 0` reading `/courses/{courseId}/materials/*` or joining `/lessons/{id}/participants/{uid}` -> Rejected.
+8. **Pending Student Blocked from Classroom & Materials**: Student with `users/{uid}.accountStatus == 'pending'` attempting to read `/lessons` or `/courses/{courseId}/materials/*` -> Rejected.
+9. **Ghost Field Injection (Shadow Update)**: `PATCH /users/{uid}` with `{ displayName: "Ali", isAdmin: true }` -> Rejected.
+10. **Unverified Email Admin Spoofing**: `email == "amgadshazly2@gmail.com"` with `email_verified == false` -> Rejected.
+11. **Cross-User PII & Quran Data Read**: Student A calling `GET /users/{studentB}/private/info` or `/users/{studentB}/quranBookmarks/*` -> Rejected.
+12. **Post-Completion Grade Tampering**: Teacher updating `/lessons/{id}` when `existing().status == 'completed'` -> Rejected.
+13. **Agora Free-Tier Quota Bypass**: Non-admin user raising `monthlyLimitMinutes > 10000` or lowering `usedMinutes` in `/agoraUsage/{monthKey}` -> Rejected.

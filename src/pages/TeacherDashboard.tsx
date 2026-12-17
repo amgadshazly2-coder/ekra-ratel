@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BookOpen,
   Calendar,
   CheckCircle2,
   Clock,
   FileEdit,
+  Lock,
   LogOut,
   Plus,
   Radio,
@@ -12,18 +14,26 @@ import {
 } from 'lucide-react';
 import { useAcademy } from '../context/AcademyContext';
 import { ProtectedRouteGate } from '../components/ProtectedRouteGate';
-import { AttendanceStatus, LessonSession, LessonType } from '../types/academy';
+import {
+  AttendanceStatus,
+  CourseId,
+  CourseMaterialKind,
+  LessonSession,
+  LessonType,
+} from '../types/academy';
 
 export const TeacherDashboard: React.FC = () => {
   const {
     auth,
     myTeacherApp,
     coursesCatalog,
+    courseMaterials,
     enrollments,
     sessions,
     updateTeacherAvailability,
     scheduleLessonForEnrollment,
     completeSessionWithNote,
+    saveCourseMaterial,
     openClassroom,
     navigate,
     logout,
@@ -50,11 +60,26 @@ export const TeacherDashboard: React.FC = () => {
 
   const [notice, setNotice] = useState('');
 
+  // Course materials publisher for approved teacher specialties
+  const [matCourseId, setMatCourseId] = useState<CourseId>('noor-albayan');
+  const [matTitle, setMatTitle] = useState('');
+  const [matModuleNumber, setMatModuleNumber] = useState('01');
+  const [matKind, setMatKind] = useState<CourseMaterialKind>('lesson_guide');
+  const [matContent, setMatContent] = useState('');
+  const [savingMat, setSavingMat] = useState(false);
+
+  const isTeacherApproved =
+    auth?.role === 'admin' ||
+    (auth?.accountStatus === 'approved' && myTeacherApp?.status === 'approved');
+
   useEffect(() => {
     if (myTeacherApp) {
       setAvailabilityWindows(myTeacherApp.availabilityWindows || []);
       setWeeklyHours(myTeacherApp.weeklyHours || '10 - 15 ساعة أسبوعياً');
       setRecitationNote(myTeacherApp.recitationNote || '');
+      if (myTeacherApp.specialties?.length > 0) {
+        setMatCourseId(myTeacherApp.specialties[0]);
+      }
     }
   }, [myTeacherApp]);
 
@@ -129,21 +154,7 @@ export const TeacherDashboard: React.FC = () => {
     <ProtectedRouteGate allowedRoles={['teacher', 'admin']}>
       <div className="py-8 sm:py-12">
         <div className="max-w-[1280px] mx-auto px-5 sm:px-8 space-y-8">
-          {auth?.isDemo && (
-            <div className="p-4 bg-[#F3EDE0] border-2 border-[#B88E44] rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm">
-              <div className="space-y-0.5">
-                <p className="font-bold text-[#0D4A38]">
-                  حساب معلم تجريبي (DEMO) — بيئة عرض معزولة
-                </p>
-                <p className="text-xs text-[#4B5851]">
-                  الطلاب والحصص وتقارير الأداء الظاهرة هنا تجريبية ومعزولة تماماً عن بيانات الأكاديمية الفعلية ولا تمنح أي صلاحيات إدارية.
-                </p>
-              </div>
-              <span className="text-xs font-bold px-3 py-1.5 rounded-lg bg-[#0D4A38] text-[#FAF7F0] shrink-0 self-start sm:self-center">
-                DEMO TEACHER
-              </span>
-            </div>
-          )}
+
 
           <div className="bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="space-y-1">
@@ -312,21 +323,27 @@ export const TeacherDashboard: React.FC = () => {
                                 </div>
 
                                 <div className="flex flex-wrap items-center gap-2">
-                                  {isActiveOrScheduled && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openClassroom(ses)}
-                                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
-                                    >
-                                      <Video className="w-3.5 h-3.5" />
-                                      <span>
-                                        {ses.status === 'in_progress'
-                                          ? 'العودة للبث المباشر'
-                                          : 'بدء / دخول غرفة الفيديو'}
+                                  {isActiveOrScheduled &&
+                                    (isTeacherApproved ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => openClassroom(ses)}
+                                        className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
+                                      >
+                                        <Video className="w-3.5 h-3.5" />
+                                        <span>
+                                          {ses.status === 'in_progress'
+                                            ? 'العودة للبث المباشر'
+                                            : 'بدء / دخول غرفة الفيديو'}
+                                        </span>
+                                      </button>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#F3EDE0] border border-[#E2D9C5] text-[#4B5851] text-xs rounded-lg">
+                                        <Lock className="w-3.5 h-3.5 text-[#B88E44]" />
+                                        <span>بانتظار اعتماد الإدارة للبث</span>
                                       </span>
-                                    </button>
-                                  )}
-                                  {isActiveOrScheduled ? (
+                                    ))}
+                                  {isActiveOrScheduled && isTeacherApproved ? (
                                     <button
                                       type="button"
                                       onClick={() => handleOpenEval(ses)}
@@ -610,6 +627,104 @@ export const TeacherDashboard: React.FC = () => {
                       حفظ التفرغ
                     </button>
                   </form>
+
+                  {/* Publish restricted materials for teacher's approved specialties */}
+                  {isTeacherApproved && myTeacherApp.specialties.length > 0 && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!matTitle.trim() || !matContent.trim()) return;
+                        setSavingMat(true);
+                        try {
+                          await saveCourseMaterial({
+                            courseId: matCourseId,
+                            title: matTitle.trim(),
+                            moduleNumber: matModuleNumber.trim() || '01',
+                            kind: matKind,
+                            content: matContent.trim(),
+                          });
+                          setMatTitle('');
+                          setMatContent('');
+                          setNotice('تم نشر المادة التعليمية المحمية لطلاب هذه الدورة.');
+                        } finally {
+                          setSavingMat(false);
+                        }
+                      }}
+                      className="bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-5 space-y-3"
+                    >
+                      <div className="flex items-center gap-2 text-[#0D4A38]">
+                        <BookOpen className="w-4 h-4" />
+                        <h3 className="text-sm font-bold">نشر مادة تعليمية لتخصصاتك</h3>
+                      </div>
+                      <select
+                        value={matCourseId}
+                        onChange={(e) => setMatCourseId(e.target.value as CourseId)}
+                        className="w-full px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-xs"
+                      >
+                        {myTeacherApp.specialties.map((cid) => (
+                          <option key={cid} value={cid}>
+                            {coursesCatalog.find((c) => c.id === cid)?.title ?? cid}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          required
+                          value={matModuleNumber}
+                          onChange={(e) => setMatModuleNumber(e.target.value)}
+                          placeholder="رقم المحور (01)"
+                          className="px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-xs"
+                        />
+                        <select
+                          value={matKind}
+                          onChange={(e) => setMatKind(e.target.value as CourseMaterialKind)}
+                          className="px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-xs"
+                        >
+                          <option value="lesson_guide">دليل الحصة</option>
+                          <option value="assignment">واجب عملي</option>
+                          <option value="audio_drill">تدريب صوتي</option>
+                          <option value="pdf_resource">مذكرة / ملف</option>
+                        </select>
+                      </div>
+                      <input
+                        type="text"
+                        required
+                        value={matTitle}
+                        onChange={(e) => setMatTitle(e.target.value)}
+                        placeholder="عنوان الدرس أو الواجب"
+                        className="w-full px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-xs"
+                      />
+                      <textarea
+                        rows={3}
+                        required
+                        value={matContent}
+                        onChange={(e) => setMatContent(e.target.value)}
+                        placeholder="المحتوى التعليمي المحمي لطلاب هذه الدورة فقط..."
+                        className="w-full px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-xs"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingMat}
+                        className="w-full py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs font-semibold rounded-lg hover:bg-[#083628] disabled:opacity-60 cursor-pointer"
+                      >
+                        {savingMat ? 'جاري النشر...' : 'حفظ ونشر المادة المحمية'}
+                      </button>
+
+                      {(courseMaterials[matCourseId] ?? []).length > 0 && (
+                        <div className="pt-2 border-t border-[#E2D9C5] space-y-1.5">
+                          <p className="text-[11px] font-semibold text-[#4B5851]">
+                            المواد المنشورة حالياً ({courseMaterials[matCourseId]?.length}):
+                          </p>
+                          {(courseMaterials[matCourseId] ?? []).slice(0, 4).map((m) => (
+                            <p key={m.id} className="text-[11px] text-[#0D4A38] truncate">
+                              • {m.moduleNumber}: {m.title}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </form>
+                  )}
                 </div>
               </div>
             </>

@@ -5,7 +5,6 @@ import {
   ChevronLeft,
   Clock,
   Compass,
-  GraduationCap,
   Lock,
   LogIn,
   LogOut,
@@ -96,6 +95,8 @@ export const HomePage: React.FC = () => {
     firebaseUser,
     auth,
     loginWithEmail,
+    signInWithGoogle,
+    resetPassword,
     logout,
     refreshAuthUser,
   } = useAcademy();
@@ -103,8 +104,10 @@ export const HomePage: React.FC = () => {
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
-  const [demoLoadingRole, setDemoLoadingRole] = useState<'student' | 'teacher' | null>(null);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [resetLoading, setResetLoading] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [loginInfo, setLoginInfo] = useState('');
   const [parallaxOffset, setParallaxOffset] = useState({ x: 0, y: 0 });
   const rafRef = useRef<number | null>(null);
 
@@ -141,6 +144,7 @@ export const HomePage: React.FC = () => {
       return;
     }
     setLoginError('');
+    setLoginInfo('');
     setLoginLoading(true);
     try {
       const session = await loginWithEmail(loginEmail.trim(), loginPassword);
@@ -159,29 +163,35 @@ export const HomePage: React.FC = () => {
     }
   };
 
-  const handleDemoQuickLogin = async (role: 'student' | 'teacher') => {
-    const email = role === 'student' ? 'student@iqraarattil.com' : 'teacher@iqraarattil.com';
-    const password = role === 'student' ? 'Student@123' : 'Teacher@123';
-    setLoginEmail(email);
-    setLoginPassword(password);
+  const handleGoogleLogin = async () => {
     setLoginError('');
-    setDemoLoadingRole(role);
+    setLoginInfo('');
+    setGoogleLoading(true);
     try {
-      const session = await loginWithEmail(email, password);
+      const session = await signInWithGoogle('student');
       routeAfterLogin(session.role);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('operation-not-allowed')) {
-        setLoginError(
-          'يرجى تفعيل مزود Email/Password في Firebase Console ليتمكن الحساب التجريبي من الدخول.'
-        );
-      } else {
-        setLoginError(
-          'الحساب التجريبي غير مُنشأ بعد في Firebase Authentication. شغّل سكربت التهيئة scripts/seed-demo-accounts.mjs (راجع DEMO_ACCOUNTS.md).'
-        );
-      }
+      setLoginError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول عبر Google.');
     } finally {
-      setDemoLoadingRole(null);
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (!loginEmail.trim() || !loginEmail.includes('@')) {
+      setLoginError('اكتب بريدك الإلكتروني أولاً ثم اضغط استعادة كلمة المرور.');
+      return;
+    }
+    setLoginError('');
+    setLoginInfo('');
+    setResetLoading(true);
+    try {
+      await resetPassword(loginEmail.trim());
+      setLoginInfo('تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
+    } catch {
+      setLoginError('تعذر إرسال رابط استعادة كلمة المرور؛ تأكد من صحة البريد الإلكتروني.');
+    } finally {
+      setResetLoading(false);
     }
   };
 
@@ -348,7 +358,11 @@ export const HomePage: React.FC = () => {
                             ? 'معلم قرآن كريم'
                             : 'طالب بالأكاديمية'}
                       </strong>
-                      {auth.isDemo ? ' · وضع التجربة المعزول' : ''}
+                      {auth.accountStatus === 'pending'
+                        ? ' · بانتظار موافقة الإدارة'
+                        : auth.accountStatus === 'suspended'
+                          ? ' · موقوف مؤقتاً'
+                          : ''}
                     </p>
                     <div className="space-y-2.5 pt-2">
                       <button
@@ -442,9 +456,20 @@ export const HomePage: React.FC = () => {
                         />
                       </div>
 
+                      <div className="flex justify-end px-1">
+                        <button
+                          type="button"
+                          disabled={resetLoading}
+                          onClick={() => void handleForgotPassword()}
+                          className="text-[11px] font-semibold text-[#0D4A38] hover:text-[#B6822A] hover:underline cursor-pointer disabled:opacity-50"
+                        >
+                          {resetLoading ? 'جاري الإرسال...' : 'نسيت كلمة المرور؟'}
+                        </button>
+                      </div>
+
                       <button
                         type="submit"
-                        disabled={loginLoading || demoLoadingRole !== null}
+                        disabled={loginLoading || googleLoading}
                         className="w-full py-2.5 px-5 rounded-full bg-[#0B4A35] hover:bg-[#083628] text-[#FAF7F0] text-sm font-bold flex items-center justify-center gap-2 shadow-[0_6px_16px_rgba(11,74,53,0.28)] transition-colors cursor-pointer disabled:opacity-60 min-h-[44px]"
                       >
                         <LogIn className="w-4 h-4 shrink-0" />
@@ -459,36 +484,24 @@ export const HomePage: React.FC = () => {
                       <div className="h-px flex-1 bg-[#DDD0B5]" />
                     </div>
 
-                    {/* Two Ready-to-Use Demo Login Buttons matching Reference Colors & Icons */}
-                    <div className="space-y-2.5">
-                      <button
-                        type="button"
-                        disabled={loginLoading || demoLoadingRole !== null}
-                        onClick={() => void handleDemoQuickLogin('student')}
-                        className="w-full py-2.5 px-4 rounded-full bg-[#0F6E4B] hover:bg-[#0B593C] text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60 min-h-[44px]"
-                      >
-                        <GraduationCap className="w-4 h-4 shrink-0" />
-                        <span>
-                          {demoLoadingRole === 'student'
-                            ? 'جاري الدخول كطالب تجريبي...'
-                            : 'الدخول كطالب تجريبي'}
-                        </span>
-                      </button>
+                    {/* Google Sign-In matching Cream Panel Aesthetic */}
+                    <button
+                      type="button"
+                      disabled={loginLoading || googleLoading}
+                      onClick={() => void handleGoogleLogin()}
+                      className="w-full py-2.5 px-4 rounded-full bg-[#F2E9D5] hover:bg-[#E7DABF] text-[#0D4A38] border border-[#DFC99B] text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60 min-h-[44px]"
+                    >
+                      <span>{googleLoading ? 'جاري الاتصال بـ Google...' : 'الدخول السريع بحساب Google'}</span>
+                    </button>
 
-                      <button
-                        type="button"
-                        disabled={loginLoading || demoLoadingRole !== null}
-                        onClick={() => void handleDemoQuickLogin('teacher')}
-                        className="w-full py-2.5 px-4 rounded-full bg-[#2F6FE4] hover:bg-[#235AC2] text-white text-sm font-semibold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60 min-h-[44px]"
+                    {loginInfo && (
+                      <div
+                        role="status"
+                        className="mt-3 p-2.5 rounded-xl bg-[#EEF7F1] border border-[#B8DEC5] text-[11px] leading-5 text-[#0D4A38] text-center"
                       >
-                        <Users className="w-4 h-4 shrink-0" />
-                        <span>
-                          {demoLoadingRole === 'teacher'
-                            ? 'جاري الدخول كمعلم تجريبي...'
-                            : 'الدخول كمعلم تجريبي'}
-                        </span>
-                      </button>
-                    </div>
+                        {loginInfo}
+                      </div>
+                    )}
 
                     {loginError && (
                       <div

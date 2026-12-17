@@ -4,23 +4,35 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  FileText,
+  Lock,
   LogOut,
   Radio,
   Receipt,
+  ShieldAlert,
+  Unlock,
   User,
   Video,
 } from 'lucide-react';
 import { QURAN_SURAH_META, QURAN_TOTAL_AYAHS, QURAN_TOTAL_SURAHS } from '../data/quranCatalog';
 import { computeQuranStats, toArabicIndic } from '../lib/quranClient';
-import { useAcademy } from '../context/AcademyContext';
+import { isCourseAccessCurrentlyValid, useAcademy } from '../context/AcademyContext';
 import { ProtectedRouteGate } from '../components/ProtectedRouteGate';
-import { EnrollmentStatus } from '../types/academy';
+import { CourseId, CourseMaterialKind, EnrollmentStatus } from '../types/academy';
 
 const STATUS_LABELS: Record<EnrollmentStatus, string> = {
   pending_review: 'بانتظار موافقة الإدارة',
   approved_assigned: 'تم الاعتماد وإسناد المعلم',
+  suspended: 'الاشتراك موقوف مؤقتاً',
   rejected: 'مرفوض',
   completed: 'مكتمل',
+};
+
+const MATERIAL_KIND_LABELS: Record<CourseMaterialKind, string> = {
+  lesson_guide: 'دليل الحصة والمنهج',
+  pdf_resource: 'مذكرة / ملف تعليمي',
+  audio_drill: 'تدريب وتوجيه صوتي',
+  assignment: 'واجب وتدريب عملي',
 };
 
 export const StudentDashboard: React.FC = () => {
@@ -29,6 +41,8 @@ export const StudentDashboard: React.FC = () => {
     userPrivateInfo,
     coursesCatalog,
     enrollments,
+    courseAccessGrants,
+    courseMaterials,
     sessions,
     payments,
     surahProgress,
@@ -42,9 +56,9 @@ export const StudentDashboard: React.FC = () => {
     logout,
   } = useAcademy();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'sessions' | 'profile' | 'quran-progress'>(
-    'overview'
-  );
+  const [activeTab, setActiveTab] = useState<
+    'overview' | 'materials' | 'sessions' | 'profile' | 'quran-progress'
+  >('overview');
 
   // Personal info form state
   const [displayName, setDisplayName] = useState('');
@@ -96,6 +110,30 @@ export const StudentDashboard: React.FC = () => {
     'حضور الحصة وتوثيق التقدم',
   ];
 
+  const getLessonJoinAccess = (courseId: CourseId): { allowed: boolean; reason: string } => {
+    if (auth?.role === 'admin') return { allowed: true, reason: '' };
+    if (auth?.accountStatus !== 'approved') {
+      return { allowed: false, reason: 'بانتظار اعتماد الحساب من الإدارة' };
+    }
+    const grant = courseAccessGrants.find((g) => g.courseId === courseId);
+    if (!isCourseAccessCurrentlyValid(grant)) {
+      if (!grant) {
+        return { allowed: false, reason: 'الاشتراك غير مفعّل لهذه الدورة' };
+      }
+      if (grant.status === 'suspended') {
+        return { allowed: false, reason: 'الاشتراك موقوف مؤقتاً' };
+      }
+      if (grant.status === 'expired') {
+        return { allowed: false, reason: 'انتهت صلاحية الاشتراك' };
+      }
+      if (grant.remainingLessons <= 0) {
+        return { allowed: false, reason: 'انتهى رصيد الحصص' };
+      }
+      return { allowed: false, reason: 'يلزم تأكيد السداد وتفعيل الاشتراك' };
+    }
+    return { allowed: true, reason: '' };
+  };
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingProfile(true);
@@ -134,6 +172,7 @@ export const StudentDashboard: React.FC = () => {
               <nav className="space-y-1" aria-label="أقسام لوحة الطالب">
                 {[
                   { id: 'overview', label: 'الاشتراكات والمعلم' },
+                  { id: 'materials', label: 'المحتوى المحمي للدورات' },
                   { id: 'sessions', label: 'الحصص والحضور والتقييم' },
                   { id: 'profile', label: 'البيانات والمستوى' },
                   { id: 'quran-progress', label: 'سجل الحفظ بالمصحف' },
@@ -181,18 +220,21 @@ export const StudentDashboard: React.FC = () => {
 
             {/* Main Workspace */}
             <div className="lg:col-span-9 space-y-6">
-              {auth?.isDemo && (
-                <div className="p-4 bg-[#F3EDE0] border-2 border-[#B88E44] rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm">
-                  <div className="space-y-0.5">
-                    <p className="font-bold text-[#0D4A38]">
-                      حساب طالب تجريبي (DEMO) — وضع المعاينة
-                    </p>
-                    <p className="text-xs text-[#4B5851]">
-                      جميع الدورات والحصص والبيانات الظاهرة هنا مخصصة للتجربة ومعزولة بالكامل عن حسابات الطلاب الحقيقيين، ولا تمنح أي صلاحيات إدارية.
-                    </p>
+              {auth?.accountStatus === 'pending' && (
+                <div className="p-4 bg-[#F3EDE0] border border-[#B88E44] rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm">
+                  <div className="flex items-start gap-3">
+                    <ShieldAlert className="w-5 h-5 text-[#B88E44] shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-[#18201C]">
+                        حسابك بانتظار موافقة إدارة الأكاديمية
+                      </p>
+                      <p className="text-xs text-[#4B5851] leading-6">
+                        يمكنك الآن استكمال بياناتك الشخصية وإرسال طلب الالتحاق بالدورة المناسبة. وتُفتح غرف الفيديو المباشرة والمواد الدراسية المحمية فور اعتماد الحساب وتفعيل الاشتراك اليدوي من الإدارة.
+                      </p>
+                    </div>
                   </div>
-                  <span className="text-xs font-bold px-3 py-1.5 rounded-lg bg-[#0D4A38] text-[#FAF7F0] shrink-0 self-start sm:self-center">
-                    DEMO STUDENT
+                  <span className="text-xs font-bold px-3 py-1.5 rounded-lg bg-[#FFFDF9] border border-[#B88E44]/50 text-[#B88E44] shrink-0 self-start sm:self-center">
+                    قيد المراجعة
                   </span>
                 </div>
               )}
@@ -299,24 +341,36 @@ export const StudentDashboard: React.FC = () => {
                                   المنجز: {primaryEnrollment.lessonsCompleted} من {primaryEnrollment.totalLessonsAllocated} · المتبقي: {primaryEnrollment.remainingLessons} حصص
                                 </p>
                               </div>
-                              {upcomingSessions[0] && (
-                                <button
-                                  type="button"
-                                  onClick={() => openClassroom(upcomingSessions[0])}
-                                  className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] whitespace-nowrap shrink-0 cursor-pointer"
-                                >
-                                  {upcomingSessions[0].status === 'in_progress' ? (
-                                    <Radio className="w-4 h-4 text-[#D4B475] animate-pulse" />
-                                  ) : (
-                                    <Video className="w-4 h-4" />
-                                  )}
-                                  <span>
-                                    {upcomingSessions[0].status === 'in_progress'
-                                      ? 'دخول الحصة المباشرة الآن'
-                                      : 'دخول غرفة الحصة (الفيديو)'}
-                                  </span>
-                                </button>
-                              )}
+                              {upcomingSessions[0] &&
+                                (() => {
+                                  const access = getLessonJoinAccess(upcomingSessions[0].courseId);
+                                  if (!access.allowed) {
+                                    return (
+                                      <span className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#F3EDE0] border border-[#E2D9C5] text-[#4B5851] text-xs font-semibold rounded-lg shrink-0">
+                                        <Lock className="w-3.5 h-3.5 text-[#B88E44]" />
+                                        <span>{access.reason}</span>
+                                      </span>
+                                    );
+                                  }
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => openClassroom(upcomingSessions[0])}
+                                      className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] whitespace-nowrap shrink-0 cursor-pointer"
+                                    >
+                                      {upcomingSessions[0].status === 'in_progress' ? (
+                                        <Radio className="w-4 h-4 text-[#D4B475] animate-pulse" />
+                                      ) : (
+                                        <Video className="w-4 h-4" />
+                                      )}
+                                      <span>
+                                        {upcomingSessions[0].status === 'in_progress'
+                                          ? 'دخول الحصة المباشرة الآن'
+                                          : 'دخول غرفة الحصة (الفيديو)'}
+                                      </span>
+                                    </button>
+                                  );
+                                })()}
                             </div>
                           ) : null}
                         </section>
@@ -328,13 +382,33 @@ export const StudentDashboard: React.FC = () => {
                         <div className="divide-y divide-[#E2D9C5]">
                           {enrollments.map((enr) => {
                             const course = coursesCatalog.find((c) => c.id === enr.courseId);
+                            const grant = courseAccessGrants.find(
+                              (g) => g.courseId === enr.courseId
+                            );
+                            const validAccess =
+                              auth?.accountStatus === 'approved' && isCourseAccessCurrentlyValid(grant);
                             return (
                               <div
                                 key={enr.id}
                                 className="py-4 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                               >
                                 <div className="space-y-1">
-                                  <p className="text-base font-semibold text-[#18201C]">{course?.title}</p>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <p className="text-base font-semibold text-[#18201C]">{course?.title}</p>
+                                    {validAccess ? (
+                                      <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-[#EEF5F1] text-[#0D4A38]">
+                                        اشتراك مفعّل
+                                      </span>
+                                    ) : (
+                                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#F3EDE0] text-[#B88E44]">
+                                        {grant?.status === 'suspended'
+                                          ? 'موقوف'
+                                          : grant?.status === 'expired'
+                                          ? 'منتهي الصلاحية'
+                                          : 'غير مفعّل بعد'}
+                                      </span>
+                                    )}
+                                  </div>
                                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#4B5851]">
                                     <span>{STATUS_LABELS[enr.status]}</span>
                                     <span aria-hidden="true">·</span>
@@ -347,6 +421,14 @@ export const StudentDashboard: React.FC = () => {
                                         ? '✓ مسددة يدوياً'
                                         : 'بانتظار تأكيد السداد الإداري'}
                                     </span>
+                                    {(grant?.expiresAt || enr.subscriptionExpiresAt) && (
+                                      <>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="tabular-nums">
+                                          الصلاحية حتى: {grant?.expiresAt || enr.subscriptionExpiresAt}
+                                        </span>
+                                      </>
+                                    )}
                                   </div>
                                 </div>
                                 <span className="text-sm font-bold text-[#0D4A38] tabular-nums shrink-0">
@@ -389,6 +471,110 @@ export const StudentDashboard: React.FC = () => {
                     </>
                   )}
                 </>
+              )}
+
+              {activeTab === 'materials' && (
+                <section className="space-y-5">
+                  <div className="bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 space-y-2">
+                    <h2 className="font-display text-2xl font-bold text-[#18201C]">
+                      المواد الدراسية المحمية حسب الاشتراك
+                    </h2>
+                    <p className="text-sm text-[#4B5851]">
+                      كل دورة معزولة بصلاحيتها المستقلة؛ لا يفتح الاشتراك في دورةٍ محتوى دورةٍ أخرى، ويُشترط اعتماد الحساب وسريان الاشتراك.
+                    </p>
+                  </div>
+
+                  {coursesCatalog.map((c) => {
+                    const grant = courseAccessGrants.find((g) => g.courseId === c.id);
+                    const hasAccess =
+                      auth?.role === 'admin' ||
+                      (auth?.accountStatus === 'approved' && isCourseAccessCurrentlyValid(grant));
+                    const mats = courseMaterials[c.id] ?? [];
+
+                    return (
+                      <div
+                        key={c.id}
+                        className="bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 space-y-4"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E2D9C5]">
+                          <div className="flex items-center gap-2.5">
+                            {hasAccess ? (
+                              <Unlock className="w-5 h-5 text-[#0D4A38]" />
+                            ) : (
+                              <Lock className="w-5 h-5 text-[#B88E44]" />
+                            )}
+                            <div>
+                              <h3 className="font-display text-xl font-bold text-[#18201C]">{c.title}</h3>
+                              <p className="text-xs text-[#4B5851]">{c.subtitle}</p>
+                            </div>
+                          </div>
+
+                          {hasAccess ? (
+                            <span className="text-xs font-bold px-3 py-1 rounded-lg bg-[#EEF5F1] text-[#0D4A38] tabular-nums self-start sm:self-center">
+                              مفعّل {grant ? `· المتبقي ${grant.remainingLessons} حصص` : ''}
+                              {grant?.expiresAt ? ` · حتى ${grant.expiresAt}` : ''}
+                            </span>
+                          ) : (
+                            <span className="text-xs font-semibold px-3 py-1 rounded-lg bg-[#F3EDE0] text-[#B88E44] self-start sm:self-center">
+                              {grant?.status === 'suspended'
+                                ? 'موقوف مؤقتاً'
+                                : grant?.status === 'expired'
+                                ? 'منتهي الصلاحية'
+                                : 'غير مشترك / غير مفعّل'}
+                            </span>
+                          )}
+                        </div>
+
+                        {!hasAccess ? (
+                          <div className="p-4 bg-[#FAF7F0] border border-[#E2D9C5] rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <p className="text-xs sm:text-sm text-[#4B5851]">
+                              محتوى هذه الدورة محمي ولا يظهر إلا بعد اعتماد الحساب وتأكيد الاشتراك اليدوي لهذه الدورة بالتحديد.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => openEnrollmentDrawer(c.id)}
+                              className="px-4 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs font-medium rounded-lg hover:bg-[#083628] whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              طلب الالتحاق بهذه الدورة
+                            </button>
+                          </div>
+                        ) : mats.length === 0 ? (
+                          <p className="text-sm text-[#4B5851]">
+                            اشتراكك مفعّل في هذه الدورة، ولم تُضَف مذكرات إضافية بعد.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            {mats.map((mat) => (
+                              <div
+                                key={mat.id}
+                                className="p-4 bg-[#FAF7F0] border border-[#E2D9C5] rounded-xl space-y-2"
+                              >
+                                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#B88E44]">
+                                  <FileText className="w-3.5 h-3.5" />
+                                  <span>
+                                    المحور {mat.moduleNumber} · {MATERIAL_KIND_LABELS[mat.kind]}
+                                  </span>
+                                </div>
+                                <h4 className="text-sm font-bold text-[#0D4A38]">{mat.title}</h4>
+                                <p className="text-xs leading-6 text-[#4B5851]">{mat.content}</p>
+                                {mat.resourceUrl && /^https:\/\//i.test(mat.resourceUrl) && (
+                                  <a
+                                    href={mat.resourceUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-block text-xs font-semibold text-[#0D4A38] underline"
+                                  >
+                                    فتح المرفق
+                                  </a>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </section>
               )}
 
               {activeTab === 'sessions' && (
@@ -474,18 +660,31 @@ export const StudentDashboard: React.FC = () => {
                             </div>
 
                             {ses.status === 'scheduled' || ses.status === 'in_progress' ? (
-                              <button
-                                type="button"
-                                onClick={() => openClassroom(ses)}
-                                className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-xs font-medium rounded-lg hover:bg-[#083628] whitespace-nowrap shrink-0 cursor-pointer"
-                              >
-                                <Video className="w-3.5 h-3.5" />
-                                <span>
-                                  {ses.status === 'in_progress'
-                                    ? 'انضمام للبث المباشر'
-                                    : 'دخول غرفة الانتظار والفيديو'}
-                                </span>
-                              </button>
+                              (() => {
+                                const access = getLessonJoinAccess(ses.courseId);
+                                if (!access.allowed) {
+                                  return (
+                                    <span className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#F3EDE0] border border-[#E2D9C5] text-[#4B5851] text-xs font-semibold rounded-lg shrink-0">
+                                      <Lock className="w-3.5 h-3.5 text-[#B88E44]" />
+                                      <span>{access.reason}</span>
+                                    </span>
+                                  );
+                                }
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => openClassroom(ses)}
+                                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-xs font-medium rounded-lg hover:bg-[#083628] whitespace-nowrap shrink-0 cursor-pointer"
+                                  >
+                                    <Video className="w-3.5 h-3.5" />
+                                    <span>
+                                      {ses.status === 'in_progress'
+                                        ? 'انضمام للبث المباشر'
+                                        : 'دخول غرفة الانتظار والفيديو'}
+                                    </span>
+                                  </button>
+                                );
+                              })()
                             ) : (
                               <span className="text-xs font-semibold text-[#0D4A38]">
                                 {ses.evaluationScore ? `التقييم: ${ses.evaluationScore}` : '✓ مكتملة'}

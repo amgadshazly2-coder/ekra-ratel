@@ -29,23 +29,8 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    function isDemoAccount() {
-      return isVerifiedUser() && (
-        request.auth.token.email == 'student@iqraarattil.com' ||
-        request.auth.token.email == 'teacher@iqraarattil.com'
-      );
-    }
-
-    function isDemoDoc(data) {
-      return ('isDemo' in data) && data.isDemo == true;
-    }
-
-    function canAccessDemoIsolation(data) {
-      return isAdmin() || (isDemoAccount() ? isDemoDoc(data) : !isDemoDoc(data));
-    }
-
     function isAdmin() {
-      return isVerifiedUser() && !isDemoAccount() && (
+      return isVerifiedUser() && (
         request.auth.token.email == 'amgadshazly2@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
@@ -55,9 +40,40 @@ service cloud.firestore {
       return courseId in ['noor-albayan', 'tuhfat-alatfal', 'tajweed-correction'];
     }
 
+    function isApprovedUser(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.accountStatus == 'approved';
+    }
+
+    function isNotSuspendedUser(uid) {
+      return !exists(/databases/$(database)/documents/users/$(uid))
+        || get(/databases/$(database)/documents/users/$(uid)).data.accountStatus != 'suspended';
+    }
+
     function isApprovedTeacher(uid) {
-      return exists(/databases/$(database)/documents/teacherApplications/$(uid))
+      return isApprovedUser(uid)
+        && exists(/databases/$(database)/documents/teacherApplications/$(uid))
         && get(/databases/$(database)/documents/teacherApplications/$(uid)).data.status == 'approved';
+    }
+
+    function isApprovedTeacherForCourse(uid, courseId) {
+      return isApprovedTeacher(uid)
+        && courseId in get(/databases/$(database)/documents/teacherApplications/$(uid)).data.specialties;
+    }
+
+    function hasActiveCourseAccess(uid, courseId) {
+      return isApprovedUser(uid)
+        && exists(/databases/$(database)/documents/courseAccess/$(uid + '__' + courseId))
+        && get(/databases/$(database)/documents/courseAccess/$(uid + '__' + courseId)).data.studentId == uid
+        && get(/databases/$(database)/documents/courseAccess/$(uid + '__' + courseId)).data.courseId == courseId
+        && get(/databases/$(database)/documents/courseAccess/$(uid + '__' + courseId)).data.status == 'active'
+        && get(/databases/$(database)/documents/courseAccess/$(uid + '__' + courseId)).data.paymentStatus == 'paid_manual'
+        && get(/databases/$(database)/documents/courseAccess/$(uid + '__' + courseId)).data.remainingLessons > 0
+        && (!('startsAt' in get(/databases/$(database)/documents/courseAccess/$(uid + '__' + courseId)).data)
+            || get(/databases/$(database)/documents/courseAccess/$(uid + '__' + courseId)).data.startsAt <= request.time)
+        && (!('expiresAt' in get(/databases/$(database)/documents/courseAccess/$(uid + '__' + courseId)).data)
+            || get(/databases/$(database)/documents/courseAccess/$(uid + '__' + courseId)).data.expiresAt == null
+            || get(/databases/$(database)/documents/courseAccess/$(uid + '__' + courseId)).data.expiresAt > request.time);
     }
 
     function isLessonMemberData(lessonData, uid) {
@@ -76,17 +92,20 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/lessons/$(lessonId)).data.teacherId == uid;
     }
 
+    function lessonCourseId(lessonId) {
+      return get(/databases/$(database)/documents/lessons/$(lessonId)).data.courseId;
+    }
+
     // ---------------------------------------------------------
     // Validation Blueprints
     // ---------------------------------------------------------
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'role', 'accountStatus', 'isDemo', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100
         && data.role in ['student', 'teacher']
         && data.accountStatus in ['pending', 'approved', 'suspended']
-        && (!('isDemo' in data) || data.isDemo is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -123,6 +142,54 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCourseMaterial(data) {
+      return data.keys().hasAll(['courseId', 'lessonOrder', 'title', 'materialType', 'summary', 'published', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly([
+          'courseId', 'lessonOrder', 'title', 'materialType', 'summary',
+          'resourceUrl', 'quranSurahNumber', 'quranFromAyah', 'quranToAyah',
+          'published', 'updatedByUid', 'updatedAt'
+        ])
+        && isValidCourseId(data.courseId)
+        && data.lessonOrder is int && data.lessonOrder >= 1 && data.lessonOrder <= 200
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.materialType in ['lesson_guide', 'audio_drill', 'assignment', 'quran_track']
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 1500
+        && (!('resourceUrl' in data) || (data.resourceUrl is string && data.resourceUrl.size() <= 400))
+        && (!('quranSurahNumber' in data) || (data.quranSurahNumber is int && data.quranSurahNumber >= 1 && data.quranSurahNumber <= 114))
+        && (!('quranFromAyah' in data) || (data.quranFromAyah is int && data.quranFromAyah >= 1 && data.quranFromAyah <= 286))
+        && (!('quranToAyah' in data) || (data.quranToAyah is int && data.quranToAyah >= 1 && data.quranToAyah <= 286))
+        && data.published is bool
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCourseAccess(data) {
+      return data.keys().hasAll([
+          'studentId', 'courseId', 'enrollmentId', 'status', 'paymentStatus',
+          'totalLessonsAllocated', 'lessonsCompleted', 'remainingLessons',
+          'startsAt', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'studentId', 'courseId', 'enrollmentId', 'assignedTeacherId', 'assignedTeacherName',
+          'status', 'paymentStatus', 'totalLessonsAllocated', 'lessonsCompleted', 'remainingLessons',
+          'startsAt', 'expiresAt', 'updatedByUid', 'updatedAt'
+        ])
+        && isValidId(data.studentId)
+        && isValidCourseId(data.courseId)
+        && isValidId(data.enrollmentId)
+        && (!('assignedTeacherId' in data) || (data.assignedTeacherId is string && data.assignedTeacherId.size() <= 128))
+        && (!('assignedTeacherName' in data) || (data.assignedTeacherName is string && data.assignedTeacherName.size() <= 100))
+        && data.status in ['active', 'suspended', 'expired']
+        && data.paymentStatus in ['unpaid', 'paid_manual']
+        && data.totalLessonsAllocated is int && data.totalLessonsAllocated >= 1 && data.totalLessonsAllocated <= 100
+        && data.lessonsCompleted is int && data.lessonsCompleted >= 0 && data.lessonsCompleted <= 100
+        && data.remainingLessons is int && data.remainingLessons >= 0 && data.remainingLessons <= 100
+        && data.startsAt is timestamp
+        && (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp)
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
     function isValidEnrollment(data) {
       return data.keys().hasAll([
           'studentId', 'studentName', 'studentEmail', 'studentPhone', 'ageGroup',
@@ -134,8 +201,9 @@ service cloud.firestore {
           'studentId', 'studentName', 'studentEmail', 'studentPhone', 'ageGroup',
           'courseId', 'currentLevel', 'preferredSchedule', 'notes', 'status',
           'assignedTeacherId', 'assignedTeacherName', 'totalLessonsAllocated',
-          'lessonsCompleted', 'remainingLessons', 'paymentStatus',
-          'firstLessonDate', 'firstLessonTime', 'isDemo', 'createdAt', 'updatedAt'
+          'lessonsCompleted', 'remainingLessons', 'paymentStatus', 'accessActive',
+          'subscriptionStartAt', 'subscriptionExpiresAt',
+          'firstLessonDate', 'firstLessonTime', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.studentId)
         && data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 100
@@ -146,16 +214,18 @@ service cloud.firestore {
         && data.currentLevel is string && data.currentLevel.size() >= 2 && data.currentLevel.size() <= 500
         && data.preferredSchedule is string && data.preferredSchedule.size() >= 2 && data.preferredSchedule.size() <= 120
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
-        && data.status in ['pending_review', 'approved_assigned', 'rejected', 'completed']
+        && data.status in ['pending_review', 'approved_assigned', 'rejected', 'completed', 'suspended']
         && (!('assignedTeacherId' in data) || (data.assignedTeacherId is string && data.assignedTeacherId.size() <= 128))
         && (!('assignedTeacherName' in data) || (data.assignedTeacherName is string && data.assignedTeacherName.size() <= 100))
         && data.totalLessonsAllocated is int && data.totalLessonsAllocated >= 1 && data.totalLessonsAllocated <= 100
         && data.lessonsCompleted is int && data.lessonsCompleted >= 0 && data.lessonsCompleted <= 100
         && data.remainingLessons is int && data.remainingLessons >= 0 && data.remainingLessons <= 100
         && data.paymentStatus in ['unpaid', 'paid_manual']
+        && (!('accessActive' in data) || data.accessActive is bool)
+        && (!('subscriptionStartAt' in data) || data.subscriptionStartAt == null || data.subscriptionStartAt is timestamp)
+        && (!('subscriptionExpiresAt' in data) || data.subscriptionExpiresAt == null || data.subscriptionExpiresAt is timestamp)
         && (!('firstLessonDate' in data) || (data.firstLessonDate is string && data.firstLessonDate.size() <= 80))
         && (!('firstLessonTime' in data) || (data.firstLessonTime is string && data.firstLessonTime.size() <= 80))
-        && (!('isDemo' in data) || data.isDemo is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -170,7 +240,7 @@ service cloud.firestore {
           'uid', 'fullName', 'email', 'phone', 'qualifications',
           'experienceSummary', 'specialties', 'weeklyHours',
           'availabilityWindows', 'recitationNote', 'status',
-          'interviewDate', 'isDemo', 'createdAt', 'updatedAt'
+          'interviewDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
@@ -186,7 +256,6 @@ service cloud.firestore {
         && (!('recitationNote' in data) || (data.recitationNote is string && data.recitationNote.size() <= 500))
         && data.status in ['pending_interview', 'interview_scheduled', 'approved', 'rejected']
         && (!('interviewDate' in data) || (data.interviewDate is string && data.interviewDate.size() <= 80))
-        && (!('isDemo' in data) || data.isDemo is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -201,7 +270,7 @@ service cloud.firestore {
           'enrollmentId', 'studentId', 'studentIds', 'studentName', 'teacherId', 'teacherName',
           'courseId', 'lessonType', 'agoraChannel', 'lessonTitle', 'lessonNumber', 'dateLabel', 'timeLabel',
           'meetingUrl', 'status', 'attendanceStatus', 'startedAt', 'endedAt', 'durationMinutes',
-          'tajweedNote', 'nextAssignment', 'evaluationScore', 'isDemo', 'createdAt', 'updatedAt'
+          'tajweedNote', 'nextAssignment', 'evaluationScore', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.enrollmentId)
         && isValidId(data.studentId)
@@ -235,7 +304,6 @@ service cloud.firestore {
         && (!('tajweedNote' in data) || (data.tajweedNote is string && data.tajweedNote.size() <= 800))
         && (!('nextAssignment' in data) || (data.nextAssignment is string && data.nextAssignment.size() <= 400))
         && (!('evaluationScore' in data) || (data.evaluationScore is string && data.evaluationScore.size() <= 60))
-        && (!('isDemo' in data) || data.isDemo is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -433,6 +501,7 @@ service cloud.firestore {
       allow get: if isVerifiedUser() && isValidId(userId) && (isAdmin() || request.auth.uid == userId);
       allow list: if isAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
 
+      // CRITICAL RULE: All self-registered student and teacher accounts start in 'pending' status until admin approval.
       allow create: if isVerifiedUser() && isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == userId
@@ -441,9 +510,8 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (userId == request.auth.uid
-            && (isDemoAccount() ? isDemoDoc(incoming()) : !isDemoDoc(incoming()))
-            && ((incoming().role == 'student' && incoming().accountStatus == 'approved')
-                || (incoming().role == 'teacher' && incoming().accountStatus == 'pending')))
+            && incoming().role in ['student', 'teacher']
+            && incoming().accountStatus == 'pending')
         );
 
       allow update: if isVerifiedUser() && isValidId(userId)
@@ -454,6 +522,7 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (request.auth.uid == userId
+            && existing().accountStatus != 'suspended'
             && incoming().role == existing().role
             && incoming().accountStatus == existing().accountStatus
             && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
@@ -474,7 +543,11 @@ service cloud.firestore {
           && isValidUserPrivateInfo(incoming())
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
-          && (isAdmin() || (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'ageGroup', 'learningLevel', 'updatedAt'])));
+          && (isAdmin() || (
+            request.auth.uid == userId
+            && isNotSuspendedUser(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'ageGroup', 'learningLevel', 'updatedAt'])
+          ));
 
         allow delete: if isAdmin() && isValidId(userId) && isValidId(infoId);
       }
@@ -548,7 +621,7 @@ service cloud.firestore {
     }
 
     match /admins/{adminId} {
-      allow get: if isVerifiedUser() && !isDemoAccount() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
       allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(adminId) && isValidAdminMarker(incoming()) && incoming().grantedAt == request.time;
       allow update: if false;
@@ -560,18 +633,76 @@ service cloud.firestore {
       allow create: if isAdmin() && isValidId(courseId) && isValidCourse(incoming()) && incoming().updatedAt == request.time;
       allow update: if isAdmin() && isValidId(courseId) && isValidCourse(incoming()) && incoming().id == existing().id && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(courseId);
+
+      // Paid / Restricted per-course materials: strictly gated per courseId & active non-expired subscription
+      match /materials/{materialId} {
+        allow get, list: if isVerifiedUser() && isValidId(courseId) && isValidCourseId(courseId) && (
+          isAdmin() ||
+          isApprovedTeacherForCourse(request.auth.uid, courseId) ||
+          hasActiveCourseAccess(request.auth.uid, courseId)
+        );
+
+        allow create, update: if isVerifiedUser()
+          && isValidId(courseId) && isValidCourseId(courseId) && isValidId(materialId)
+          && isValidCourseMaterial(incoming())
+          && incoming().courseId == courseId
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().updatedAt == request.time
+          && (isAdmin() || isApprovedTeacherForCourse(request.auth.uid, courseId));
+
+        allow delete: if isVerifiedUser()
+          && isValidId(courseId) && isValidCourseId(courseId) && isValidId(materialId)
+          && (isAdmin() || isApprovedTeacherForCourse(request.auth.uid, courseId));
+      }
+    }
+
+    match /courseAccess/{accessId} {
+      allow get: if isVerifiedUser() && isValidId(accessId) && (
+        isAdmin() ||
+        existing().studentId == request.auth.uid ||
+        (isApprovedTeacher(request.auth.uid) && existing().assignedTeacherId == request.auth.uid)
+      );
+      allow list: if isVerifiedUser() && (
+        isAdmin() ||
+        resource.data.studentId == request.auth.uid ||
+        (isApprovedTeacher(request.auth.uid) && resource.data.assignedTeacherId == request.auth.uid)
+      );
+
+      allow create: if isAdmin() && isValidId(accessId)
+        && isValidCourseAccess(incoming())
+        && accessId == incoming().studentId + '__' + incoming().courseId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() && isValidId(accessId)
+        && isValidCourseAccess(incoming())
+        && incoming().studentId == existing().studentId
+        && incoming().courseId == existing().courseId
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().updatedByUid == request.auth.uid) ||
+          (isApprovedTeacher(request.auth.uid)
+            && existing().assignedTeacherId == request.auth.uid
+            && existing().status == 'active'
+            && existing().remainingLessons >= 1
+            && incoming().lessonsCompleted == existing().lessonsCompleted + 1
+            && incoming().remainingLessons == existing().remainingLessons - 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lessonsCompleted', 'remainingLessons', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(accessId);
     }
 
     match /enrollments/{enrollmentId} {
-      allow get: if isVerifiedUser() && isValidId(enrollmentId) && canAccessDemoIsolation(existing()) && (
+      allow get: if isVerifiedUser() && isValidId(enrollmentId) && (
         isAdmin() ||
         existing().studentId == request.auth.uid ||
-        existing().assignedTeacherId == request.auth.uid
+        (isApprovedTeacher(request.auth.uid) && existing().assignedTeacherId == request.auth.uid)
       );
-      allow list: if isVerifiedUser() && canAccessDemoIsolation(resource.data) && (
+      allow list: if isVerifiedUser() && (
         isAdmin() ||
         resource.data.studentId == request.auth.uid ||
-        resource.data.assignedTeacherId == request.auth.uid
+        (isApprovedTeacher(request.auth.uid) && resource.data.assignedTeacherId == request.auth.uid)
       );
 
       allow create: if isVerifiedUser() && isValidId(enrollmentId)
@@ -581,9 +712,10 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (incoming().studentId == request.auth.uid
-            && (isDemoAccount() ? isDemoDoc(incoming()) : !isDemoDoc(incoming()))
+            && isNotSuspendedUser(request.auth.uid)
             && incoming().status == 'pending_review'
             && incoming().paymentStatus == 'unpaid'
+            && (!('accessActive' in incoming()) || incoming().accessActive == false)
             && incoming().lessonsCompleted == 0
             && (!('assignedTeacherId' in incoming()) || incoming().assignedTeacherId == '')
             && (!('assignedTeacherName' in incoming()) || incoming().assignedTeacherName == '')
@@ -599,7 +731,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (canAccessDemoIsolation(existing())
+          (isApprovedTeacher(request.auth.uid)
             && existing().assignedTeacherId == request.auth.uid
             && existing().status == 'approved_assigned'
             && existing().remainingLessons >= 1
@@ -612,8 +744,8 @@ service cloud.firestore {
     }
 
     match /teacherApplications/{teacherId} {
-      allow get: if isVerifiedUser() && isValidId(teacherId) && canAccessDemoIsolation(existing()) && (isAdmin() || teacherId == request.auth.uid);
-      allow list: if isAdmin() || (isVerifiedUser() && canAccessDemoIsolation(resource.data) && resource.data.uid == request.auth.uid);
+      allow get: if isVerifiedUser() && isValidId(teacherId) && (isAdmin() || teacherId == request.auth.uid);
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
 
       allow create: if isVerifiedUser() && isValidId(teacherId)
         && isValidTeacherApplication(incoming())
@@ -623,7 +755,7 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (teacherId == request.auth.uid
-            && (isDemoAccount() ? isDemoDoc(incoming()) : !isDemoDoc(incoming()))
+            && isNotSuspendedUser(request.auth.uid)
             && incoming().status == 'pending_interview')
         );
 
@@ -634,8 +766,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (canAccessDemoIsolation(existing())
-            && teacherId == request.auth.uid
+          (teacherId == request.auth.uid
+            && isNotSuspendedUser(request.auth.uid)
             && existing().status != 'rejected'
             && incoming().diff(existing()).affectedKeys().hasOnly(['availabilityWindows', 'weeklyHours', 'recitationNote', 'updatedAt']))
         );
@@ -644,13 +776,14 @@ service cloud.firestore {
     }
 
     match /lessons/{lessonId} {
-      allow get: if isVerifiedUser() && isValidId(lessonId) && canAccessDemoIsolation(existing()) && (
+      // Strictly gate lesson reads on admin or approved account status
+      allow get: if isVerifiedUser() && isValidId(lessonId) && (
         isAdmin() ||
-        isLessonMemberData(existing(), request.auth.uid)
+        (isApprovedUser(request.auth.uid) && isLessonMemberData(existing(), request.auth.uid))
       );
-      allow list: if isVerifiedUser() && canAccessDemoIsolation(resource.data) && (
+      allow list: if isVerifiedUser() && (
         isAdmin() ||
-        isLessonMemberData(resource.data, request.auth.uid)
+        (isApprovedUser(request.auth.uid) && isLessonMemberData(resource.data, request.auth.uid))
       );
 
       allow create: if isVerifiedUser() && isValidId(lessonId)
@@ -661,10 +794,10 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (incoming().teacherId == request.auth.uid
-            && (isDemoAccount() ? isDemoDoc(incoming()) : !isDemoDoc(incoming()))
             && isApprovedTeacher(request.auth.uid)
             && get(/databases/$(database)/documents/enrollments/$(incoming().enrollmentId)).data.assignedTeacherId == request.auth.uid
-            && get(/databases/$(database)/documents/enrollments/$(incoming().enrollmentId)).data.studentId == incoming().studentId)
+            && get(/databases/$(database)/documents/enrollments/$(incoming().enrollmentId)).data.studentId == incoming().studentId
+            && get(/databases/$(database)/documents/enrollments/$(incoming().enrollmentId)).data.status == 'approved_assigned')
         );
 
       allow update: if isVerifiedUser() && isValidId(lessonId)
@@ -678,7 +811,7 @@ service cloud.firestore {
         && (!('endedAt' in incoming().diff(existing()).affectedKeys()) || incoming().endedAt == request.time)
         && (
           isAdmin() ||
-          (canAccessDemoIsolation(existing())
+          (isApprovedTeacher(request.auth.uid)
             && existing().teacherId == request.auth.uid
             && existing().status != 'completed'
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -692,9 +825,9 @@ service cloud.firestore {
 
       match /participants/{participantUid} {
         allow get: if isVerifiedUser() && isValidId(lessonId) && isValidId(participantUid)
-          && (isAdmin() || isLessonMember(lessonId, request.auth.uid));
+          && (isAdmin() || (isApprovedUser(request.auth.uid) && isLessonMember(lessonId, request.auth.uid)));
         allow list: if isVerifiedUser()
-          && (isAdmin() || isLessonMember(lessonId, request.auth.uid));
+          && (isAdmin() || (isApprovedUser(request.auth.uid) && isLessonMember(lessonId, request.auth.uid)));
 
         allow create: if isVerifiedUser() && isValidId(lessonId) && isValidId(participantUid)
           && participantUid == request.auth.uid
@@ -703,9 +836,9 @@ service cloud.firestore {
           && isLessonMember(lessonId, request.auth.uid)
           && incoming().joinedAt == request.time
           && incoming().updatedAt == request.time
-          && ((incoming().role == 'teacher' && isLessonTeacher(lessonId, request.auth.uid))
+          && ((incoming().role == 'teacher' && isApprovedTeacher(request.auth.uid) && isLessonTeacher(lessonId, request.auth.uid))
               || (incoming().role == 'admin' && isAdmin())
-              || incoming().role == 'student');
+              || (incoming().role == 'student' && hasActiveCourseAccess(request.auth.uid, lessonCourseId(lessonId))));
 
         allow update: if isVerifiedUser() && isValidId(lessonId) && isValidId(participantUid)
           && isValidLessonParticipant(incoming())
@@ -715,10 +848,12 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             isAdmin() ||
-            (isLessonTeacher(lessonId, request.auth.uid)
+            (isApprovedTeacher(request.auth.uid)
+              && isLessonTeacher(lessonId, request.auth.uid)
               && incoming().diff(existing()).affectedKeys().hasOnly(['state', 'updatedAt'])) ||
             (participantUid == request.auth.uid
               && isLessonMember(lessonId, request.auth.uid)
+              && (isApprovedTeacher(request.auth.uid) || hasActiveCourseAccess(request.auth.uid, lessonCourseId(lessonId)))
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'displayName', 'state', 'audioEnabled', 'videoEnabled', 'screenSharing', 'updatedAt'
               ])
@@ -732,9 +867,9 @@ service cloud.firestore {
 
       match /attendance/{studentUid} {
         allow get: if isVerifiedUser() && isValidId(lessonId) && isValidId(studentUid)
-          && (isAdmin() || isLessonTeacher(lessonId, request.auth.uid) || studentUid == request.auth.uid);
+          && (isAdmin() || (isApprovedTeacher(request.auth.uid) && isLessonTeacher(lessonId, request.auth.uid)) || (isApprovedUser(request.auth.uid) && studentUid == request.auth.uid));
         allow list: if isVerifiedUser()
-          && (isAdmin() || isLessonTeacher(lessonId, request.auth.uid) || resource.data.studentId == request.auth.uid);
+          && (isAdmin() || (isApprovedTeacher(request.auth.uid) && isLessonTeacher(lessonId, request.auth.uid)) || (isApprovedUser(request.auth.uid) && resource.data.studentId == request.auth.uid));
 
         allow create: if isVerifiedUser() && isValidId(lessonId) && isValidId(studentUid)
           && isValidAttendanceRecord(incoming())
@@ -744,9 +879,10 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/lessons/$(lessonId))
           && (
             isAdmin() ||
-            (isLessonTeacher(lessonId, request.auth.uid) && incoming().recordedByUid == request.auth.uid) ||
+            (isApprovedTeacher(request.auth.uid) && isLessonTeacher(lessonId, request.auth.uid) && incoming().recordedByUid == request.auth.uid) ||
             (studentUid == request.auth.uid
               && isLessonMember(lessonId, request.auth.uid)
+              && hasActiveCourseAccess(request.auth.uid, lessonCourseId(lessonId))
               && incoming().recordedByUid == request.auth.uid
               && incoming().status in ['waiting', 'joined'])
           );
@@ -758,13 +894,15 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             isAdmin() ||
-            (isLessonTeacher(lessonId, request.auth.uid)
+            (isApprovedTeacher(request.auth.uid)
+              && isLessonTeacher(lessonId, request.auth.uid)
               && incoming().recordedByUid == request.auth.uid
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'durationMinutes', 'teacherNote', 'recordedByUid', 'joinedAt', 'leftAt', 'updatedAt'
               ])) ||
             (studentUid == request.auth.uid
               && isLessonMember(lessonId, request.auth.uid)
+              && hasActiveCourseAccess(request.auth.uid, lessonCourseId(lessonId))
               && existing().status in ['waiting', 'joined']
               && incoming().status in ['waiting', 'joined']
               && incoming().recordedByUid == request.auth.uid
@@ -787,7 +925,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (!isDemoAccount() && isApprovedTeacher(request.auth.uid)
+          (isApprovedTeacher(request.auth.uid)
             && incoming().usedMinutes <= 240
             && incoming().monthlyLimitMinutes == 9500
             && incoming().alertThresholdPercent == 80
@@ -800,7 +938,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAdmin() ||
-          (!isDemoAccount() && isApprovedTeacher(request.auth.uid)
+          (isApprovedTeacher(request.auth.uid)
             && incoming().usedMinutes >= existing().usedMinutes
             && incoming().usedMinutes <= existing().usedMinutes + 300
             && incoming().totalSessionsCount >= existing().totalSessionsCount
@@ -814,8 +952,8 @@ service cloud.firestore {
     }
 
     match /payments/{paymentId} {
-      allow get: if isVerifiedUser() && !isDemoAccount() && isValidId(paymentId) && (isAdmin() || existing().studentId == request.auth.uid);
-      allow list: if isVerifiedUser() && !isDemoAccount() && (isAdmin() || resource.data.studentId == request.auth.uid);
+      allow get: if isVerifiedUser() && isValidId(paymentId) && (isAdmin() || (isApprovedUser(request.auth.uid) && existing().studentId == request.auth.uid));
+      allow list: if isVerifiedUser() && (isAdmin() || (isApprovedUser(request.auth.uid) && resource.data.studentId == request.auth.uid));
       allow create: if isAdmin() && isValidId(paymentId)
         && isValidPayment(incoming())
         && exists(/databases/$(database)/documents/enrollments/$(incoming().enrollmentId))
@@ -835,7 +973,8 @@ service cloud.firestore {
 
     match /inquiries/{inquiryId} {
       allow get, list, delete: if isAdmin();
-      allow create: if isVerifiedUser() && !isDemoAccount() && isValidId(inquiryId)
+      allow create: if isVerifiedUser() && isValidId(inquiryId)
+        && isNotSuspendedUser(request.auth.uid)
         && isValidInquiry(incoming())
         && incoming().senderUid == request.auth.uid
         && incoming().replied == false

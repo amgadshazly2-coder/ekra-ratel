@@ -83,6 +83,7 @@ interface FirestoreFieldValue {
   integerValue?: string;
   doubleValue?: number;
   booleanValue?: boolean;
+  timestampValue?: string;
   arrayValue?: { values?: FirestoreFieldValue[] };
 }
 
@@ -106,6 +107,18 @@ function extractInt(field: FirestoreFieldValue | undefined, fallback = 0): numbe
 
 function extractBool(field: FirestoreFieldValue | undefined, fallback = true): boolean {
   return typeof field?.booleanValue === 'boolean' ? field.booleanValue : fallback;
+}
+
+function extractTimestampMs(field: FirestoreFieldValue | undefined): number | null {
+  if (typeof field?.timestampValue === 'string' && field.timestampValue) {
+    const parsed = Date.parse(field.timestampValue);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (typeof field?.stringValue === 'string' && field.stringValue) {
+    const parsed = Date.parse(field.stringValue);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function extractStringArray(field: FirestoreFieldValue | undefined): string[] {
@@ -328,6 +341,8 @@ async function startServer(): Promise<void> {
       const teacherId = extractString(fields.teacherId);
       const studentId = extractString(fields.studentId);
       const studentIds = extractStringArray(fields.studentIds);
+      const courseId = extractString(fields.courseId);
+      const enrollmentId = extractString(fields.enrollmentId);
       const lessonStatus = extractString(fields.status);
       const existingChannel = extractString(fields.agoraChannel);
       const lessonType = extractString(fields.lessonType) || (studentIds.length > 1 ? 'group' : 'one_to_one');
@@ -342,6 +357,148 @@ async function startServer(): Promise<void> {
           message: 'لا تملك صلاحية الانضمام إلى هذه القناة التعليمية.',
         });
         return;
+      }
+
+      if (!isAdminUser) {
+        const userLookup = await fetchFirestoreDocWithUserToken(
+          `users/${encodeURIComponent(caller.uid)}`,
+          caller.idToken
+        );
+        const accountStatus =
+          userLookup.status === 200 ? extractString(userLookup.doc?.fields?.accountStatus) : '';
+        if (accountStatus !== 'approved') {
+          res.status(403).json({
+            code: accountStatus === 'suspended' ? 'ACCOUNT_SUSPENDED' : 'ACCOUNT_NOT_APPROVED',
+            message:
+              accountStatus === 'suspended'
+                ? 'تم تعليق هذا الحساب من الإدارة ولا يمكنه دخول الفصول المرئية.'
+                : 'حسابك ما زال بانتظار موافقة الإدارة قبل دخول الفصول المرئية.',
+          });
+          return;
+        }
+      }
+
+      if (isTeacherUser && !isAdminUser) {
+        const teacherLookup = await fetchFirestoreDocWithUserToken(
+          `teacherApplications/${encodeURIComponent(caller.uid)}`,
+          caller.idToken
+        );
+        const teacherStatus =
+          teacherLookup.status === 200 ? extractString(teacherLookup.doc?.fields?.status) : '';
+        if (teacherStatus !== 'approved') {
+          res.status(403).json({
+            code: 'TEACHER_NOT_APPROVED',
+            message: 'حساب المعلم غير معتمد بعد لدخول قاعات التدريس المباشرة.',
+          });
+          return;
+        }
+      }
+
+      if (isEnrolledStudent && !isTeacherUser && !isAdminUser) {
+        if (!isValidSafeId(courseId)) {
+          res.status(403).json({
+            code: 'INVALID_COURSE_CONTEXT',
+            message: 'تعذر التحقق من مسار الدورة لهذه الحصة.',
+          });
+          return;
+        }
+
+        const accessDocId = `${caller.uid}__${courseId}`;
+        const accessLookup = await fetchFirestoreDocWithUserToken(
+          `courseAccess/${encodeURIComponent(accessDocId)}`,
+          caller.idToken
+        );
+
+        if (accessLookup.status !== 200 || !accessLookup.doc?.fields) {
+          res.status(403).json({
+            code: 'COURSE_ACCESS_MISSING',
+            message: 'لا يوجد اشتراك مفعّل لهذه الدورة على حسابك.',
+          });
+          return;
+        }
+
+        const accessFields = accessLookup.doc.fields;
+        const accessStatus = extractString(accessFields.status);
+        const accessPaymentStatus = extractString(accessFields.paymentStatus);
+        const accessRemaining = extractInt(accessFields.remainingLessons, 0);
+        const startsAtMs = extractTimestampMs(accessFields.startsAt);
+        const expiresAtMs = extractTimestampMs(accessFields.expiresAt);
+        const nowMs = Date.now();
+
+        if (accessStatus !== 'active') {
+          res.status(403).json({
+            code: accessStatus === 'suspended' ? 'SUBSCRIPTION_SUSPENDED' : 'SUBSCRIPTION_EXPIRED',
+            message:
+              accessStatus === 'suspended'
+                ? 'تم تعليق اشتراكك في هذه الدورة مؤقتاً من الإدارة.'
+                : 'انتهت صلاحية اشتراكك في هذه الدورة؛ يرجى التجديد مع الإدارة.',
+          });
+          return;
+        }
+
+        if (accessPaymentStatus !== 'paid_manual') {
+          res.status(403).json({
+            code: 'UNPAID_SUBSCRIPTION',
+            message: 'يلزم تأكيد الدفع اليدوي وتفعيل الاشتراك من الإدارة قبل دخول الحصة.',
+          });
+          return;
+        }
+
+        if (accessRemaining <= 0) {
+          res.status(403).json({
+            code: 'NO_REMAINING_LESSONS',
+            message: 'نفد رصيد الحصص المتاح في اشتراكك لهذه الدورة؛ يرجى التجديد لدى الإدارة.',
+          });
+          return;
+        }
+
+        if (startsAtMs !== null && startsAtMs > nowMs) {
+          res.status(403).json({
+            code: 'SUBSCRIPTION_NOT_STARTED',
+            message: 'لم يبدأ تاريخ سريان اشتراكك في هذه الدورة بعد.',
+          });
+          return;
+        }
+
+        if (expiresAtMs !== null && expiresAtMs <= nowMs) {
+          res.status(403).json({
+            code: 'SUBSCRIPTION_EXPIRED',
+            message: 'انتهت مدة اشتراكك في هذه الدورة؛ يرجى تجديد الاشتراك عبر الإدارة.',
+          });
+          return;
+        }
+
+        if (isValidSafeId(enrollmentId)) {
+          const enrollLookup = await fetchFirestoreDocWithUserToken(
+            `enrollments/${encodeURIComponent(enrollmentId)}`,
+            caller.idToken
+          );
+          if (enrollLookup.status === 200 && enrollLookup.doc?.fields) {
+            const enrollFields = enrollLookup.doc.fields;
+            const enrollOwner = extractString(enrollFields.studentId);
+            if (enrollOwner === caller.uid) {
+              const enrollStatus = extractString(enrollFields.status);
+              const enrollPayment = extractString(enrollFields.paymentStatus);
+              const enrollCourseId = extractString(enrollFields.courseId);
+              const enrollRemaining = extractInt(enrollFields.remainingLessons, 0);
+              const enrollExpiresMs = extractTimestampMs(enrollFields.subscriptionExpiresAt);
+
+              if (
+                enrollStatus !== 'approved_assigned' ||
+                enrollPayment !== 'paid_manual' ||
+                enrollCourseId !== courseId ||
+                enrollRemaining <= 0 ||
+                (enrollExpiresMs !== null && enrollExpiresMs <= nowMs)
+              ) {
+                res.status(403).json({
+                  code: 'ENROLLMENT_NOT_ACTIVE',
+                  message: 'حالة تسجيلك في هذه الدورة غير مفعّلة أو منتهية الصلاحية.',
+                });
+                return;
+              }
+            }
+          }
+        }
       }
 
       if (lessonStatus === 'cancelled' || lessonStatus === 'completed') {
@@ -435,6 +592,20 @@ async function startServer(): Promise<void> {
       if (!isValidSafeId(lessonId) || !Number.isFinite(rawDelta) || rawDelta < 0 || rawDelta > 300) {
         res.status(400).json({ code: 'INVALID_USAGE_REPORT', message: 'بيانات استهلاك الدقائق غير صالحة.' });
         return;
+      }
+
+      const isAdminUser = await checkIsAdmin(caller.uid, caller.email, caller.idToken);
+      if (!isAdminUser) {
+        const userLookup = await fetchFirestoreDocWithUserToken(
+          `users/${encodeURIComponent(caller.uid)}`,
+          caller.idToken
+        );
+        const accountStatus =
+          userLookup.status === 200 ? extractString(userLookup.doc?.fields?.accountStatus) : '';
+        if (accountStatus !== 'approved') {
+          res.status(403).json({ code: 'ACCOUNT_NOT_APPROVED', message: 'الحساب غير معتمد لتسجيل استهلاك البث.' });
+          return;
+        }
       }
 
       const lessonLookup = await fetchFirestoreDocWithUserToken(
