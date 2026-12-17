@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 import { initializeApp, getApps, getApp, cert, applicationDefault } from 'firebase-admin/app';
@@ -33,13 +34,18 @@ const __dirname = path.dirname(__filename);
 const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
 const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8')) as {
   projectId: string;
+  apiKey?: string;
   firestoreDatabaseId?: string;
 };
 
 const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+const FIREBASE_API_KEY = (process.env.FIREBASE_WEB_API_KEY || firebaseConfig.apiKey || '').trim();
 const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
 const AGORA_FREE_TIER_CAP = 10000;
 const USAGE_LEDGER_PATH = '/tmp/iqra_agora_usage.json';
+const RATE_LIMIT_PATH = '/tmp/iqra_rate_limit.json';
+const SESSION_COOKIE_NAME = 'iqra_admin_sess';
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32);
 
 function initAdminAppInstance() {
   if (getApps().length > 0) return getApp();
@@ -320,6 +326,362 @@ function clampText(value: unknown, min: number, max: number, fallback = ''): str
   return str;
 }
 
+function normalizeUsername(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+}
+
+function isValidUsername(username: string): boolean {
+  return /^[a-z0-9._-]{3,40}$/.test(username);
+}
+
+function isValidEmail(email: string): boolean {
+  return Boolean(email && email.length <= 150 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email));
+}
+
+function isValidStrongPassword(password: string): boolean {
+  return (
+    password.length >= 8 &&
+    password.length <= 128 &&
+    /[A-Za-z]/.test(password) &&
+    /[0-9]/.test(password)
+  );
+}
+
+// ------------------------------------------------------------------
+// Rate Limiting & Signed HttpOnly Secret-Admin Session Cookie
+// ------------------------------------------------------------------
+interface RateLimitEntry {
+  count: number;
+  resetAt: number;
+}
+
+type RateLimitScope = 'secure_admin' | 'unified_auth';
+
+const rateLimitMemory = new Map<string, RateLimitEntry>();
+let rateLimitLoaded = false;
+
+function ensureRateLimitLoaded(): void {
+  if (rateLimitLoaded) return;
+  rateLimitLoaded = true;
+  try {
+    if (fs.existsSync(RATE_LIMIT_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(RATE_LIMIT_PATH, 'utf-8')) as Record<string, RateLimitEntry>;
+      const now = Date.now();
+      Object.entries(parsed).forEach(([k, v]) => {
+        if (v && typeof v.count === 'number' && typeof v.resetAt === 'number' && v.resetAt > now) {
+          rateLimitMemory.set(k, v);
+        }
+      });
+    }
+  } catch {
+    // ignore corrupt/empty store
+  }
+}
+
+function persistRateLimits(): void {
+  try {
+    const now = Date.now();
+    const obj: Record<string, RateLimitEntry> = {};
+    for (const [k, v] of rateLimitMemory.entries()) {
+      if (v.resetAt > now) {
+        obj[k] = v;
+      } else {
+        rateLimitMemory.delete(k);
+      }
+    }
+    fs.writeFileSync(RATE_LIMIT_PATH, JSON.stringify(obj), 'utf-8');
+  } catch {
+    // non-fatal
+  }
+}
+
+function getClientIp(req: express.Request): string {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0]!.trim().slice(0, 64);
+  }
+  return (req.ip || 'unknown').slice(0, 64);
+}
+
+function getRateLimitBounds(scope: RateLimitScope): { windowMs: number; maxPerTarget: number; maxPerIp: number } {
+  if (scope === 'secure_admin') {
+    return { windowMs: 15 * 60 * 1000, maxPerTarget: 5, maxPerIp: 15 };
+  }
+  return { windowMs: 15 * 60 * 1000, maxPerTarget: 10, maxPerIp: 30 };
+}
+
+function checkRateLimit(
+  scope: RateLimitScope,
+  ip: string,
+  identifier: string
+): { blocked: boolean; retryAfterSeconds: number } {
+  ensureRateLimitLoaded();
+  const { maxPerTarget, maxPerIp } = getRateLimitBounds(scope);
+  const now = Date.now();
+  const normId = identifier.trim().toLowerCase().slice(0, 120);
+  const keys = [`${scope}:ip:${ip}`, `${scope}:id:${ip}:${normId}`];
+  const limits = [maxPerIp, maxPerTarget];
+
+  for (let i = 0; i < keys.length; i++) {
+    const entry = rateLimitMemory.get(keys[i]!);
+    if (entry) {
+      if (entry.resetAt <= now) {
+        rateLimitMemory.delete(keys[i]!);
+      } else if (entry.count >= limits[i]!) {
+        return {
+          blocked: true,
+          retryAfterSeconds: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)),
+        };
+      }
+    }
+  }
+  return { blocked: false, retryAfterSeconds: 0 };
+}
+
+function recordFailedAttempt(scope: RateLimitScope, ip: string, identifier: string): void {
+  ensureRateLimitLoaded();
+  const { windowMs } = getRateLimitBounds(scope);
+  const now = Date.now();
+  const normId = identifier.trim().toLowerCase().slice(0, 120);
+  const keys = [`${scope}:ip:${ip}`, `${scope}:id:${ip}:${normId}`];
+  for (const key of keys) {
+    const cur = rateLimitMemory.get(key);
+    if (!cur || cur.resetAt <= now) {
+      rateLimitMemory.set(key, { count: 1, resetAt: now + windowMs });
+    } else {
+      cur.count += 1;
+    }
+  }
+  persistRateLimits();
+}
+
+function clearFailedAttempts(scope: RateLimitScope, ip: string, identifier: string): void {
+  ensureRateLimitLoaded();
+  const normId = identifier.trim().toLowerCase().slice(0, 120);
+  rateLimitMemory.delete(`${scope}:id:${ip}:${normId}`);
+  persistRateLimits();
+}
+
+function getSessionSecretKey(): Buffer {
+  const configured = process.env.SESSION_SECRET?.trim();
+  if (configured) {
+    return crypto.createHash('sha256').update(configured).digest();
+  }
+  return EPHEMERAL_SESSION_SECRET;
+}
+
+interface SecretAdminCookiePayload {
+  uid: string;
+  email: string;
+  role: 'admin';
+  iat: number;
+  exp: number;
+}
+
+function signSecretAdminToken(payload: SecretAdminCookiePayload): string {
+  const body = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecretKey()).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function verifySecretAdminToken(token: string | undefined): SecretAdminCookiePayload | null {
+  if (!token || !token.includes('.')) return null;
+  const [body, sig] = token.split('.');
+  if (!body || !sig) return null;
+  try {
+    const expectedSig = crypto
+      .createHmac('sha256', getSessionSecretKey())
+      .update(body)
+      .digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf-8')) as SecretAdminCookiePayload;
+    if (
+      !parsed ||
+      typeof parsed.uid !== 'string' ||
+      parsed.role !== 'admin' ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp <= Date.now()
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(req: express.Request): Record<string, string> {
+  const raw = req.headers.cookie;
+  const out: Record<string, string> = {};
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: express.Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return proto.includes('https');
+}
+
+function setSecretAdminCookie(req: express.Request, res: express.Response, payload: SecretAdminCookiePayload): void {
+  const token = signSecretAdminToken(payload);
+  const https = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=7200',
+    https ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (https) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSecretAdminCookie(req: express.Request, res: express.Response): void {
+  const https = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    https ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (https) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function assertSameOrigin(req: express.Request): void {
+  const originHeader = req.headers.origin;
+  if (!originHeader) return;
+  const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+  if (!expectedHost) return;
+  try {
+    const parsedOrigin = new URL(originHeader);
+    if (parsedOrigin.host.toLowerCase() !== expectedHost) {
+      throw Object.assign(new Error('مصدر الطلب غير مصرح به (Cross-Origin Rejected).'), {
+        statusCode: 403,
+        code: 'CSRF_ORIGIN_MISMATCH',
+      });
+    }
+  } catch (err) {
+    if ((err as { statusCode?: number }).statusCode === 403) throw err;
+    throw Object.assign(new Error('ترويسة الأصل غير صالحة.'), {
+      statusCode: 403,
+      code: 'CSRF_INVALID_ORIGIN',
+    });
+  }
+}
+
+async function resolveIdentifierToEmail(
+  identifierRaw: string
+): Promise<{ email: string; uid?: string; fromUsername: boolean } | null> {
+  const trimmed = identifierRaw.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (trimmed.includes('@')) {
+    return isValidEmail(trimmed) ? { email: trimmed, fromUsername: false } : null;
+  }
+  if (!isValidUsername(trimmed)) {
+    return null;
+  }
+  const unameSnap = await adminDb.collection('usernames').doc(trimmed).get();
+  if (unameSnap.exists) {
+    const data = unameSnap.data() || {};
+    const email = String(data.email || '').trim().toLowerCase();
+    const uid = String(data.uid || '').trim();
+    if (email) {
+      return { email, uid, fromUsername: true };
+    }
+  }
+  const userQuery = await adminDb.collection('users').where('username', '==', trimmed).limit(1).get();
+  if (!userQuery.empty) {
+    const docSnap = userQuery.docs[0]!;
+    const uid = docSnap.id;
+    const privSnap = await adminDb.collection('users').doc(uid).collection('private').doc('info').get();
+    const privEmail = privSnap.exists ? String(privSnap.data()?.email || '').trim().toLowerCase() : '';
+    if (privEmail) {
+      return { email: privEmail, uid, fromUsername: true };
+    }
+    const authUser = await adminAuth.getUser(uid);
+    if (authUser.email) {
+      return { email: authUser.email.toLowerCase(), uid, fromUsername: true };
+    }
+  }
+  return null;
+}
+
+async function verifyPasswordViaIdentityToolkit(
+  email: string,
+  password: string
+): Promise<{ idToken: string; localId: string; email: string }> {
+  if (!FIREBASE_API_KEY) {
+    throw Object.assign(new Error('مفتاح Firebase API غير متاح للتحقق من كلمة المرور.'), {
+      statusCode: 500,
+      code: 'FIREBASE_API_KEY_MISSING',
+    });
+  }
+  const resp = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(FIREBASE_API_KEY)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email,
+        password,
+        returnSecureToken: true,
+      }),
+    }
+  );
+  const data = (await resp.json().catch(() => ({}))) as {
+    idToken?: string;
+    localId?: string;
+    email?: string;
+    error?: { message?: string };
+  };
+  if (!resp.ok || !data.idToken || !data.localId) {
+    const reason = String(data.error?.message || '');
+    if (reason.includes('USER_DISABLED')) {
+      throw Object.assign(new Error('هذا الحساب معطل من إدارة الأكاديمية.'), {
+        statusCode: 403,
+        code: 'ACCOUNT_DISABLED',
+      });
+    }
+    if (reason.includes('TOO_MANY_ATTEMPTS_TRY_LATER')) {
+      throw Object.assign(new Error('تم حظر المحاولات مؤقتاً لكثرة الإدخالات الخاطئة؛ حاول بعد قليل.'), {
+        statusCode: 429,
+        code: 'TOO_MANY_ATTEMPTS',
+      });
+    }
+    throw Object.assign(new Error('بيانات الدخول غير صحيحة.'), {
+      statusCode: 401,
+      code: 'INVALID_CREDENTIALS',
+    });
+  }
+  return {
+    idToken: data.idToken,
+    localId: data.localId,
+    email: (data.email || email).toLowerCase(),
+  };
+}
+
 function handleAdminSdkError(err: unknown): { status: number; code: string; message: string } {
   const msg = err instanceof Error ? err.message : String(err || '');
   const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
@@ -365,6 +727,7 @@ function handleAdminSdkError(err: unknown): { status: number; code: string; mess
 }
 
 async function requireAdminCaller(req: express.Request) {
+  assertSameOrigin(req);
   const caller = await verifyCaller(req);
   const isAdminUser = await checkIsAdmin(caller.uid, caller.isAdminClaim, caller.idToken);
   if (!isAdminUser) {
@@ -401,6 +764,334 @@ async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', true);
   app.use(express.json({ limit: '32kb' }));
+
+  // ------------------------------------------------------------------
+  // Unified Login Resolver (Supports Username OR Email without enumeration)
+  // ------------------------------------------------------------------
+  app.post('/api/auth/login', async (req, res) => {
+    const ip = getClientIp(req);
+    const body = (req.body || {}) as { identifier?: unknown; password?: unknown };
+    const identifier = typeof body.identifier === 'string' ? body.identifier.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (!identifier || !password) {
+      res.status(400).json({
+        code: 'MISSING_CREDENTIALS',
+        message: 'يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور.',
+      });
+      return;
+    }
+
+    const rateCheck = checkRateLimit('unified_auth', ip, identifier);
+    if (rateCheck.blocked) {
+      res.status(429).json({
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: rateCheck.retryAfterSeconds,
+        message: `تم تجاوز الحد المسموح لمحاولات الدخول. يرجى المحاولة بعد ${Math.ceil(rateCheck.retryAfterSeconds / 60)} دقيقة.`,
+      });
+      return;
+    }
+
+    try {
+      const resolved = await resolveIdentifierToEmail(identifier);
+      if (!resolved) {
+        recordFailedAttempt('unified_auth', ip, identifier);
+        res.status(401).json({
+          code: 'INVALID_CREDENTIALS',
+          message: 'اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة.',
+        });
+        return;
+      }
+
+      const authResult = await verifyPasswordViaIdentityToolkit(resolved.email, password);
+      const decoded = await adminAuth.verifyIdToken(authResult.idToken);
+
+      const userLookup = await fetchFirestoreDocWithUserToken(
+        `users/${encodeURIComponent(decoded.uid)}`,
+        authResult.idToken
+      );
+      const accountStatus =
+        userLookup.status === 200 ? extractString(userLookup.doc?.fields?.accountStatus) : '';
+      if (accountStatus === 'suspended') {
+        res.status(403).json({
+          code: 'ACCOUNT_SUSPENDED',
+          message: 'تم إيقاف هذا الحساب من إدارة الأكاديمية.',
+        });
+        return;
+      }
+
+      clearFailedAttempts('unified_auth', ip, identifier);
+      res.json({
+        ok: true,
+        email: authResult.email,
+      });
+    } catch (err) {
+      const explicitStatus = (err as { statusCode?: number }).statusCode;
+      const explicitCode = (err as { code?: string }).code;
+      if (explicitStatus === 401 || explicitStatus === 403 || explicitStatus === 429) {
+        if (explicitStatus === 401) {
+          recordFailedAttempt('unified_auth', ip, identifier);
+        }
+        res.status(explicitStatus).json({
+          code: explicitCode || 'AUTH_FAILED',
+          message: err instanceof Error ? err.message : 'تعذر تسجيل الدخول.',
+        });
+        return;
+      }
+      const mapped = handleAdminSdkError(err);
+      res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // Secret Admin Portal Authentication (Rate-Limited, Admin-Only, Signed Cookie)
+  // ------------------------------------------------------------------
+  app.post('/api/secure-admin/login', async (req, res) => {
+    const ip = getClientIp(req);
+    const body = (req.body || {}) as { username?: unknown; password?: unknown };
+    const usernameOrEmail = typeof body.username === 'string' ? body.username.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    try {
+      assertSameOrigin(req);
+    } catch (err) {
+      const status = (err as { statusCode?: number }).statusCode || 403;
+      res.status(status).json({
+        code: (err as { code?: string }).code || 'CSRF_REJECTED',
+        message: err instanceof Error ? err.message : 'مصدر غير مصرح.',
+      });
+      return;
+    }
+
+    if (!usernameOrEmail || !password) {
+      res.status(400).json({
+        code: 'MISSING_CREDENTIALS',
+        message: 'يرجى إدخال اسم المستخدم وكلمة المرور.',
+      });
+      return;
+    }
+
+    const rateCheck = checkRateLimit('secure_admin', ip, usernameOrEmail);
+    if (rateCheck.blocked) {
+      res.status(429).json({
+        code: 'RATE_LIMITED',
+        retryAfterSeconds: rateCheck.retryAfterSeconds,
+        message: `تم تعليق محاولات الدخول لهذا المدخل مؤقتاً لمدة ${Math.ceil(rateCheck.retryAfterSeconds / 60)} دقيقة حفاظاً على الأمان.`,
+      });
+      return;
+    }
+
+    try {
+      const resolved = await resolveIdentifierToEmail(usernameOrEmail);
+      if (!resolved) {
+        recordFailedAttempt('secure_admin', ip, usernameOrEmail);
+        res.status(401).json({
+          code: 'INVALID_CREDENTIALS',
+          message: 'اسم المستخدم أو كلمة المرور غير صحيحة.',
+        });
+        return;
+      }
+
+      const authResult = await verifyPasswordViaIdentityToolkit(resolved.email, password);
+      const decoded = await adminAuth.verifyIdToken(authResult.idToken);
+
+      if (!decoded.email_verified) {
+        recordFailedAttempt('secure_admin', ip, usernameOrEmail);
+        res.status(403).json({
+          code: 'EMAIL_NOT_VERIFIED',
+          message: 'حساب الإدارة غير موثق البريد الإلكتروني.',
+        });
+        return;
+      }
+
+      const isAdminUser = await checkIsAdmin(
+        decoded.uid,
+        decoded.admin === true || decoded.role === 'admin',
+        authResult.idToken
+      );
+
+      if (!isAdminUser) {
+        recordFailedAttempt('secure_admin', ip, usernameOrEmail);
+        await adminDb
+          .collection('auditLogs')
+          .doc(`sec_deny_${Date.now()}_${decoded.uid.slice(0, 8)}`)
+          .set({
+            actorUid: decoded.uid,
+            actorEmail: decoded.email || resolved.email,
+            actionType: 'secret_admin_non_admin_rejected',
+            targetCollection: 'admins',
+            targetId: decoded.uid,
+            summary: `رفض محاولة دخول غير إداري إلى بوابة الإدارة السرية من العنوان ${ip}`,
+            createdAt: FieldValue.serverTimestamp(),
+          })
+          .catch(() => {});
+        res.status(403).json({
+          code: 'ADMIN_ONLY',
+          message: 'هذا المدخل مقتصر على حسابات الإدارة المصرح لها فقط.',
+        });
+        return;
+      }
+
+      const userLookup = await fetchFirestoreDocWithUserToken(
+        `users/${encodeURIComponent(decoded.uid)}`,
+        authResult.idToken
+      );
+      const accountStatus =
+        userLookup.status === 200 ? extractString(userLookup.doc?.fields?.accountStatus) : '';
+      if (accountStatus === 'suspended') {
+        recordFailedAttempt('secure_admin', ip, usernameOrEmail);
+        res.status(403).json({
+          code: 'ACCOUNT_SUSPENDED',
+          message: 'حساب الإدارة هذا موقوف حالياً.',
+        });
+        return;
+      }
+
+      clearFailedAttempts('secure_admin', ip, usernameOrEmail);
+
+      const now = Date.now();
+      setSecretAdminCookie(req, res, {
+        uid: decoded.uid,
+        email: decoded.email || resolved.email,
+        role: 'admin',
+        iat: now,
+        exp: now + 2 * 60 * 60 * 1000,
+      });
+
+      await adminDb
+        .collection('auditLogs')
+        .doc(`sec_ok_${Date.now()}_${decoded.uid.slice(0, 8)}`)
+        .set({
+          actorUid: decoded.uid,
+          actorEmail: decoded.email || resolved.email,
+          actionType: 'admin_secret_portal_login',
+          targetCollection: 'admins',
+          targetId: decoded.uid,
+          summary: `تسجيل دخول مسؤول معتمد إلى بوابة الإدارة السرية (${decoded.email || resolved.email})`,
+          createdAt: FieldValue.serverTimestamp(),
+        })
+        .catch(() => {});
+
+      const displayName =
+        (userLookup.status === 200 ? extractString(userLookup.doc?.fields?.displayName) : '') ||
+        String(decoded.name || decoded.email || 'مسؤول الإدارة');
+
+      res.json({
+        ok: true,
+        resolvedEmail: authResult.email,
+        admin: {
+          uid: decoded.uid,
+          email: decoded.email || authResult.email,
+          displayName,
+        },
+      });
+    } catch (err) {
+      const explicitStatus = (err as { statusCode?: number }).statusCode;
+      if (explicitStatus === 401 || explicitStatus === 403 || explicitStatus === 429) {
+        if (explicitStatus === 401) {
+          recordFailedAttempt('secure_admin', ip, usernameOrEmail);
+        }
+        res.status(explicitStatus).json({
+          code: (err as { code?: string }).code || 'UNAUTHORIZED',
+          message: err instanceof Error ? err.message : 'تعذر التحقق من حساب الإدارة.',
+        });
+        return;
+      }
+      const mapped = handleAdminSdkError(err);
+      res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
+    }
+  });
+
+  app.get('/api/secure-admin/session', async (req, res) => {
+    try {
+      const cookies = parseCookies(req);
+      const cookiePayload = verifySecretAdminToken(cookies[SESSION_COOKIE_NAME]);
+      const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+
+      if (hasBearer) {
+        const caller = await requireAdminCaller(req);
+        if (!cookiePayload || cookiePayload.uid !== caller.uid) {
+          const now = Date.now();
+          setSecretAdminCookie(req, res, {
+            uid: caller.uid,
+            email: caller.email,
+            role: 'admin',
+            iat: now,
+            exp: now + 2 * 60 * 60 * 1000,
+          });
+        }
+        res.json({
+          verified: true,
+          uid: caller.uid,
+          email: caller.email,
+        });
+        return;
+      }
+
+      if (!cookiePayload) {
+        res.status(401).json({
+          verified: false,
+          code: 'ADMIN_SESSION_REQUIRED',
+          message: 'مطلوب تسجيل الدخول بحساب إدارة موثق.',
+        });
+        return;
+      }
+
+      // Cross-check revocation/suspension if Admin SDK IAM is available
+      try {
+        const authUser = await adminAuth.getUser(cookiePayload.uid);
+        if (authUser.disabled) {
+          clearSecretAdminCookie(req, res);
+          res.status(403).json({ verified: false, code: 'ACCOUNT_DISABLED', message: 'الحساب معطل.' });
+          return;
+        }
+        const claims = authUser.customClaims || {};
+        if (claims.admin !== true && claims.role !== 'admin') {
+          const adminDoc = await adminDb.collection('admins').doc(cookiePayload.uid).get();
+          if (!adminDoc.exists) {
+            clearSecretAdminCookie(req, res);
+            res.status(403).json({ verified: false, code: 'ADMIN_REQUIRED', message: 'الصلاحية الإدارية ملغاة.' });
+            return;
+          }
+        }
+      } catch (sdkErr) {
+        const mapped = handleAdminSdkError(sdkErr);
+        if (mapped.code !== 'ADMIN_SDK_IAM_REQUIRED') {
+          clearSecretAdminCookie(req, res);
+          res.status(401).json({ verified: false, code: 'SESSION_INVALID', message: 'تعذر التحقق من الجلسة.' });
+          return;
+        }
+      }
+
+      res.json({
+        verified: true,
+        uid: cookiePayload.uid,
+        email: cookiePayload.email,
+      });
+    } catch (err) {
+      const status = (err as { statusCode?: number }).statusCode || 401;
+      res.status(status).json({
+        verified: false,
+        code: (err as { code?: string }).code || 'UNAUTHORIZED',
+        message: err instanceof Error ? err.message : 'غير مصرح.',
+      });
+    }
+  });
+
+  app.post('/api/secure-admin/logout', (req, res) => {
+    try {
+      assertSameOrigin(req);
+    } catch (err) {
+      const status = (err as { statusCode?: number }).statusCode || 403;
+      res.status(status).json({
+        code: (err as { code?: string }).code || 'CSRF_REJECTED',
+        message: err instanceof Error ? err.message : 'مصدر غير مصرح.',
+      });
+      return;
+    }
+    clearSecretAdminCookie(req, res);
+    res.json({ ok: true });
+  });
 
   // Check Agora configuration and free-tier monthly quota status
   app.get('/api/agora/status', async (req, res) => {
@@ -798,7 +1489,7 @@ async function startServer(): Promise<void> {
   });
 
   // ------------------------------------------------------------------
-  // Protected Admin-Only Official Account Management APIs (F8 & Admin)
+  // Protected Admin-Only Official Account Management APIs
   // ------------------------------------------------------------------
   app.get('/api/admin/accounts', async (req, res) => {
     try {
@@ -806,9 +1497,10 @@ async function startServer(): Promise<void> {
       const searchQ = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
       const roleFilter = typeof req.query.role === 'string' ? req.query.role.trim() : 'all';
 
-      const [usersSnap, teachersSnap, authList] = await Promise.all([
+      const [usersSnap, teachersSnap, usernamesSnap, authList] = await Promise.all([
         adminDb.collection('users').limit(150).get(),
         adminDb.collection('teacherApplications').limit(100).get(),
+        adminDb.collection('usernames').limit(200).get(),
         adminAuth.listUsers(200),
       ]);
 
@@ -822,7 +1514,13 @@ async function startServer(): Promise<void> {
         userProfileMap.set(d.id, d.data());
       });
 
-      // Fetch private info docs in parallel for visible users
+      const usernameByUidMap = new Map<string, string>();
+      usernamesSnap.docs.forEach((d) => {
+        const data = d.data();
+        const uid = String(data.uid || '').trim();
+        if (uid) usernameByUidMap.set(uid, String(data.username || d.id));
+      });
+
       const allUids = Array.from(
         new Set([...userProfileMap.keys(), ...authList.users.map((u) => u.uid)])
       );
@@ -866,11 +1564,15 @@ async function startServer(): Promise<void> {
           const accountStatus = (prof?.accountStatus as string) || (role === 'admin' ? 'approved' : 'pending');
           const displayName =
             String(prof?.displayName || authUser?.displayName || authUser?.email?.split('@')[0] || 'مستخدم');
+          const username =
+            String(prof?.username || usernameByUidMap.get(uid) || priv?.username || '').trim().toLowerCase() ||
+            undefined;
           const email = String(priv?.email || authUser?.email || tData?.email || '');
           const phone = String(priv?.phone || tData?.phone || '');
 
           return {
             uid,
+            username,
             displayName,
             email,
             phone,
@@ -897,10 +1599,15 @@ async function startServer(): Promise<void> {
           };
         })
         .filter((item) => {
-          if (roleFilter !== 'all' && item.role !== roleFilter) return false;
+          if (roleFilter === 'staff') {
+            if (item.role !== 'admin' && item.role !== 'teacher') return false;
+          } else if (roleFilter !== 'all' && item.role !== roleFilter) {
+            return false;
+          }
           if (!searchQ) return true;
           return (
             item.displayName.toLowerCase().includes(searchQ) ||
+            (item.username || '').includes(searchQ) ||
             item.email.toLowerCase().includes(searchQ) ||
             item.uid.toLowerCase().includes(searchQ) ||
             item.phone.toLowerCase().includes(searchQ)
@@ -938,7 +1645,9 @@ async function startServer(): Promise<void> {
       }
 
       const fullName = clampText(body.fullName, 2, 100);
-      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const username = normalizeUsername(body.username);
+      const rawEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const email = rawEmail || (username ? `${username}@accounts.iqra-academy.local` : '');
       const password = typeof body.password === 'string' ? body.password : '';
       const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
 
@@ -946,11 +1655,18 @@ async function startServer(): Promise<void> {
         res.status(400).json({ code: 'INVALID_NAME', message: 'يرجى إدخال الاسم الكامل (حرفين على الأقل).' });
         return;
       }
-      if (!email || email.length > 150 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        res.status(400).json({ code: 'INVALID_EMAIL', message: 'يرجى إدخال بريد إلكتروني صحيح.' });
+      if (!isValidUsername(username)) {
+        res.status(400).json({
+          code: 'INVALID_USERNAME',
+          message: 'اسم المستخدم يجب أن يكون 3 إلى 40 حرفاً بالإنجليزية والأرقام أو (. _ -) فقط.',
+        });
         return;
       }
-      if (password.length < 8 || password.length > 128 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+      if (!isValidEmail(email)) {
+        res.status(400).json({ code: 'INVALID_EMAIL', message: 'يرجى إدخال بريد إلكتروني صحيح أو تركه فارغاً للتوليد التلقائي.' });
+        return;
+      }
+      if (!isValidStrongPassword(password)) {
         res.status(400).json({
           code: 'INVALID_PASSWORD',
           message: 'كلمة المرور يجب أن تكون 8 أحرف على الأقل وتحتوي على حروف وأرقام.',
@@ -962,7 +1678,7 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const requiresApproval = body.requiresApproval !== false;
+      const requiresApproval = body.requiresApproval === true;
       let teacherDetails:
         | {
             phone: string;
@@ -979,12 +1695,12 @@ async function startServer(): Promise<void> {
       const phone = clampText(body.phone, 6, 30, '0100000000');
 
       if (role === 'teacher') {
-        const qualifications = clampText(body.qualifications, 2, 300);
-        const experienceSummary = clampText(body.experienceSummary, 5, 800);
+        const qualifications = clampText(body.qualifications, 2, 300, 'معلم قرآن كريم وتجويد معتمد');
+        const experienceSummary = clampText(body.experienceSummary, 5, 800, 'خبرة في تعليم القرآن الكريم بالتلقي المباشر');
         const rawSpecialties = Array.isArray(body.specialties)
           ? body.specialties.filter((s): s is string => typeof s === 'string' && VALID_COURSE_IDS.has(s))
-          : [];
-        const specialties = Array.from(new Set(rawSpecialties)).slice(0, 3);
+          : ['noor-albayan'];
+        const specialties = rawSpecialties.length > 0 ? Array.from(new Set(rawSpecialties)).slice(0, 3) : ['noor-albayan'];
         const weeklyHours = clampText(body.weeklyHours, 2, 60, '10 - 15 ساعة أسبوعياً');
         const rawWindows = Array.isArray(body.availabilityWindows)
           ? body.availabilityWindows
@@ -992,20 +1708,8 @@ async function startServer(): Promise<void> {
               .map((w) => w.trim().slice(0, 80))
           : [];
         const availabilityWindows =
-          rawWindows.length > 0 ? Array.from(new Set(rawWindows)).slice(0, 6) : ['المساء (6:00 - 10:00)'];
+          rawWindows.length > 0 ? Array.from(new Set(rawWindows)).slice(0, 6) : ['الفترة المسائية (6 م - 10 م)'];
         const recitationNote = clampText(body.recitationNote, 0, 500, '');
-
-        if (clampText(body.phone, 6, 30) === '') {
-          res.status(400).json({ code: 'INVALID_PHONE', message: 'يرجى إدخال رقم هاتف / تواصل صحيح للمعلم.' });
-          return;
-        }
-        if (!qualifications || !experienceSummary || specialties.length === 0) {
-          res.status(400).json({
-            code: 'INVALID_TEACHER_FIELDS',
-            message: 'يرجى استكمال المؤهلات والخبرة واختيار تخصص تدريسي واحد على الأقل للمعلم.',
-          });
-          return;
-        }
 
         teacherDetails = {
           phone,
@@ -1017,6 +1721,19 @@ async function startServer(): Promise<void> {
           recitationNote,
           status: requiresApproval ? 'pending_interview' : 'approved',
         };
+      }
+
+      const [existingUsernameSnap, existingUserByNameSnap] = await Promise.all([
+        adminDb.collection('usernames').doc(username).get(),
+        adminDb.collection('users').where('username', '==', username).limit(1).get(),
+      ]);
+
+      if (existingUsernameSnap.exists || !existingUserByNameSnap.empty) {
+        res.status(409).json({
+          code: 'USERNAME_ALREADY_EXISTS',
+          message: 'اسم المستخدم مسجل مسبقاً؛ يرجى اختيار اسم مستخدم آخر.',
+        });
+        return;
       }
 
       const createdUser = await adminAuth.createUser({
@@ -1037,9 +1754,11 @@ async function startServer(): Promise<void> {
       const batch = adminDb.batch();
       const userRef = adminDb.collection('users').doc(createdUser.uid);
       const privateRef = userRef.collection('private').doc('info');
+      const usernameRef = adminDb.collection('usernames').doc(username);
 
       batch.set(userRef, {
         uid: createdUser.uid,
+        username,
         displayName: fullName,
         role,
         accountStatus,
@@ -1049,8 +1768,18 @@ async function startServer(): Promise<void> {
 
       batch.set(privateRef, {
         uid: createdUser.uid,
+        username,
         email,
         phone,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+
+      batch.set(usernameRef, {
+        username,
+        uid: createdUser.uid,
+        email,
+        role,
+        createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
       });
 
@@ -1085,7 +1814,7 @@ async function startServer(): Promise<void> {
         actionType: role === 'admin' ? 'admin_create_admin' : 'admin_create_teacher',
         targetCollection: 'users',
         targetId: createdUser.uid,
-        summary: `إنشاء حساب ${role === 'admin' ? 'مدير نظام' : 'معلم'} رسمي: ${fullName} (${email}) — الحالة: ${accountStatus}`,
+        summary: `إنشاء حساب ${role === 'admin' ? 'مدير نظام' : 'معلم'}: ${fullName} (@${username}) — الحالة: ${accountStatus}`,
         createdAt: FieldValue.serverTimestamp(),
       });
 
@@ -1095,6 +1824,7 @@ async function startServer(): Promise<void> {
       res.status(201).json({
         account: {
           uid: createdUser.uid,
+          username,
           displayName: fullName,
           email,
           phone,
@@ -1176,6 +1906,41 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const oldUsername = normalizeUsername(existingProfile.username || existingPriv.username || '');
+      let nextUsername = oldUsername;
+      if (typeof body.username === 'string' && body.username.trim().length > 0) {
+        const candidateUsername = normalizeUsername(body.username);
+        if (!isValidUsername(candidateUsername)) {
+          res.status(400).json({
+            code: 'INVALID_USERNAME',
+            message: 'اسم المستخدم يجب أن يكون 3 إلى 40 حرفاً بالإنجليزية والأرقام أو (. _ -) فقط.',
+          });
+          return;
+        }
+        if (candidateUsername !== oldUsername) {
+          const unameSnap = await adminDb.collection('usernames').doc(candidateUsername).get();
+          if (unameSnap.exists && String(unameSnap.data()?.uid || '') !== targetUid) {
+            res.status(409).json({
+              code: 'USERNAME_ALREADY_EXISTS',
+              message: 'اسم المستخدم الجديد مستخدم بالفعل لحساب آخر.',
+            });
+            return;
+          }
+          nextUsername = candidateUsername;
+        }
+      }
+
+      const currentEmail = String(authRecord.email || existingPriv.email || '').toLowerCase();
+      let nextEmail = currentEmail;
+      if (typeof body.email === 'string' && body.email.trim().length > 0) {
+        const candidateEmail = body.email.trim().toLowerCase();
+        if (!isValidEmail(candidateEmail)) {
+          res.status(400).json({ code: 'INVALID_EMAIL', message: 'البريد الإلكتروني غير صالح.' });
+          return;
+        }
+        nextEmail = candidateEmail;
+      }
+
       const nextFullName =
         typeof body.fullName === 'string' && body.fullName.trim().length >= 2
           ? body.fullName.trim().slice(0, 100)
@@ -1196,40 +1961,50 @@ async function startServer(): Promise<void> {
       await adminAuth.updateUser(targetUid, {
         displayName: nextFullName,
         disabled: nextAccountStatus === 'suspended',
+        ...(nextEmail && nextEmail !== currentEmail ? { email: nextEmail, emailVerified: true } : {}),
       });
 
       const batch = adminDb.batch();
 
-      batch.set(
-        userRef,
-        {
-          uid: targetUid,
-          displayName: nextFullName,
-          role: nextRole,
-          accountStatus: nextAccountStatus,
-          createdAt: existingProfile.createdAt ?? FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: false }
-      );
+      const nextUserDoc: Record<string, unknown> = {
+        uid: targetUid,
+        displayName: nextFullName,
+        role: nextRole,
+        accountStatus: nextAccountStatus,
+        createdAt: existingProfile.createdAt ?? FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      if (nextUsername) nextUserDoc.username = nextUsername;
+      batch.set(userRef, nextUserDoc, { merge: false });
 
-      batch.set(
-        privateRef,
-        {
+      const nextPrivDoc: Record<string, unknown> = {
+        uid: targetUid,
+        email: nextEmail,
+        phone: nextPhone,
+        ...(nextUsername ? { username: nextUsername } : {}),
+        ...(existingPriv.ageGroup ? { ageGroup: existingPriv.ageGroup } : {}),
+        ...(existingPriv.learningLevel ? { learningLevel: existingPriv.learningLevel } : {}),
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      batch.set(privateRef, nextPrivDoc, { merge: false });
+
+      if (oldUsername && nextUsername && oldUsername !== nextUsername) {
+        batch.delete(adminDb.collection('usernames').doc(oldUsername));
+      }
+      if (nextUsername) {
+        batch.set(adminDb.collection('usernames').doc(nextUsername), {
+          username: nextUsername,
           uid: targetUid,
-          email: String(existingPriv.email || authRecord.email || ''),
-          phone: nextPhone,
-          ...(existingPriv.ageGroup ? { ageGroup: existingPriv.ageGroup } : {}),
-          ...(existingPriv.learningLevel ? { learningLevel: existingPriv.learningLevel } : {}),
+          email: nextEmail,
+          role: nextRole,
           updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: false }
-      );
+        }, { merge: true });
+      }
 
       if (nextRole === 'admin') {
         batch.set(adminRef, {
           uid: targetUid,
-          email: String(authRecord.email || existingPriv.email || ''),
+          email: nextEmail,
           grantedAt: FieldValue.serverTimestamp(),
         });
       } else {
@@ -1249,7 +2024,7 @@ async function startServer(): Promise<void> {
           ? body.availabilityWindows.filter((w): w is string => typeof w === 'string' && w.trim().length >= 2)
           : Array.isArray(existingTeacher?.availabilityWindows)
           ? existingTeacher.availabilityWindows
-          : ['المساء (6:00 - 10:00)'];
+          : ['الفترة المسائية (6 م - 10 م)'];
 
         const requestedTeacherStatus =
           typeof body.teacherStatus === 'string' && VALID_TEACHER_STATUSES.has(body.teacherStatus.trim())
@@ -1266,7 +2041,7 @@ async function startServer(): Promise<void> {
         updatedTeacherProfile = {
           uid: targetUid,
           fullName: nextFullName,
-          email: String(existingTeacher?.email || authRecord.email || existingPriv.email || ''),
+          email: nextEmail,
           phone: nextPhone,
           qualifications: clampText(
             body.qualifications ?? existingTeacher?.qualifications,
@@ -1282,7 +2057,7 @@ async function startServer(): Promise<void> {
           ),
           specialties: nextSpecialties,
           weeklyHours: clampText(body.weeklyHours ?? existingTeacher?.weeklyHours, 2, 60, '10 - 15 ساعة أسبوعياً'),
-          availabilityWindows: rawWindows.length > 0 ? rawWindows.slice(0, 6) : ['المساء (6:00 - 10:00)'],
+          availabilityWindows: rawWindows.length > 0 ? rawWindows.slice(0, 6) : ['الفترة المسائية (6 م - 10 م)'],
           recitationNote: clampText(body.recitationNote ?? existingTeacher?.recitationNote, 0, 500, ''),
           status: derivedTeacherStatus,
           createdAt: existingTeacher?.createdAt ?? FieldValue.serverTimestamp(),
@@ -1298,7 +2073,7 @@ async function startServer(): Promise<void> {
         actionType: 'admin_update_account',
         targetCollection: 'users',
         targetId: targetUid,
-        summary: `تحديث حساب ${nextFullName} (${authRecord.email || targetUid}): الدور=${nextRole}، الحالة=${nextAccountStatus}`,
+        summary: `تحديث حساب ${nextFullName} (${nextUsername ? `@${nextUsername}` : nextEmail || targetUid}): الدور=${nextRole}، الحالة=${nextAccountStatus}`,
         createdAt: FieldValue.serverTimestamp(),
       });
 
@@ -1307,8 +2082,9 @@ async function startServer(): Promise<void> {
       res.json({
         account: {
           uid: targetUid,
+          username: nextUsername || undefined,
           displayName: nextFullName,
-          email: String(authRecord.email || existingPriv.email || ''),
+          email: nextEmail,
           phone: nextPhone,
           role: nextRole,
           claimRole: nextRole,
@@ -1334,6 +2110,154 @@ async function startServer(): Promise<void> {
             : null,
         },
       });
+    } catch (err) {
+      const explicitStatus = (err as { statusCode?: number }).statusCode;
+      if (explicitStatus) {
+        res.status(explicitStatus).json({
+          code: (err as { code?: string }).code || 'FORBIDDEN',
+          message: err instanceof Error ? err.message : 'غير مصرح.',
+        });
+        return;
+      }
+      const mapped = handleAdminSdkError(err);
+      res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
+    }
+  });
+
+  app.post('/api/admin/accounts/:uid/reset-password', async (req, res) => {
+    try {
+      const caller = await requireAdminCaller(req);
+      const targetUid = typeof req.params.uid === 'string' ? req.params.uid.trim() : '';
+      if (!isValidSafeId(targetUid)) {
+        res.status(400).json({ code: 'INVALID_UID', message: 'معرّف المستخدم غير صالح.' });
+        return;
+      }
+
+      const body = (req.body || {}) as { newPassword?: unknown; confirmPassword?: unknown };
+      const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+      const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
+
+      if (!isValidStrongPassword(newPassword)) {
+        res.status(400).json({
+          code: 'INVALID_PASSWORD',
+          message: 'كلمة المرور الجديدة يجب أن لا تقل عن 8 أحرف وتشمل حروفاً وأرقاماً.',
+        });
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        res.status(400).json({
+          code: 'PASSWORD_MISMATCH',
+          message: 'كلمتا المرور غير متطابقتين.',
+        });
+        return;
+      }
+
+      const targetAuth = await adminAuth.getUser(targetUid);
+      await adminAuth.updateUser(targetUid, { password: newPassword });
+      await adminAuth.revokeRefreshTokens(targetUid);
+
+      await adminDb.collection('auditLogs').doc(`acc_pw_${Date.now()}_${targetUid.slice(0, 8)}`).set({
+        actorUid: caller.uid,
+        actorEmail: caller.email || 'admin@academy',
+        actionType: 'admin_reset_password',
+        targetCollection: 'users',
+        targetId: targetUid,
+        summary: `إعادة تعيين كلمة مرور الحساب: ${targetAuth.displayName || targetAuth.email || targetUid}`,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+
+      res.json({ ok: true, uid: targetUid });
+    } catch (err) {
+      const explicitStatus = (err as { statusCode?: number }).statusCode;
+      if (explicitStatus) {
+        res.status(explicitStatus).json({
+          code: (err as { code?: string }).code || 'FORBIDDEN',
+          message: err instanceof Error ? err.message : 'غير مصرح.',
+        });
+        return;
+      }
+      const mapped = handleAdminSdkError(err);
+      res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
+    }
+  });
+
+  app.delete('/api/admin/accounts/:uid', async (req, res) => {
+    try {
+      const caller = await requireAdminCaller(req);
+      const targetUid = typeof req.params.uid === 'string' ? req.params.uid.trim() : '';
+      if (!isValidSafeId(targetUid)) {
+        res.status(400).json({ code: 'INVALID_UID', message: 'معرّف المستخدم غير صالح.' });
+        return;
+      }
+
+      if (targetUid === caller.uid) {
+        res.status(400).json({
+          code: 'SELF_DELETE_BLOCKED',
+          message: 'لا يمكنك حذف حساب الإدارة الذي تستخدمه حالياً.',
+        });
+        return;
+      }
+
+      const userRef = adminDb.collection('users').doc(targetUid);
+      const privateRef = userRef.collection('private').doc('info');
+      const teacherRef = adminDb.collection('teacherApplications').doc(targetUid);
+      const adminRef = adminDb.collection('admins').doc(targetUid);
+
+      const [userSnap, privSnap, adminSnap, authRecord] = await Promise.all([
+        userRef.get(),
+        privateRef.get(),
+        adminRef.get(),
+        adminAuth.getUser(targetUid).catch(() => null),
+      ]);
+
+      const profileData = userSnap.data() || {};
+      const privData = privSnap.data() || {};
+      const claims = authRecord?.customClaims || {};
+      const targetIsAdmin =
+        profileData.role === 'admin' ||
+        adminSnap.exists ||
+        claims.admin === true ||
+        claims.role === 'admin';
+
+      if (targetIsAdmin) {
+        const adminsSnap = await adminDb.collection('admins').limit(5).get();
+        if (adminsSnap.size <= 1) {
+          res.status(400).json({
+            code: 'LAST_ADMIN_PROTECTED',
+            message: 'لا يمكن حذف آخر حساب مسؤول معتمد في المنصة.',
+          });
+          return;
+        }
+      }
+
+      const usernameToRemove = normalizeUsername(profileData.username || privData.username || '');
+
+      if (authRecord) {
+        await adminAuth.deleteUser(targetUid);
+      }
+
+      const batch = adminDb.batch();
+      batch.delete(privateRef);
+      batch.delete(userRef);
+      batch.delete(teacherRef);
+      batch.delete(adminRef);
+      if (usernameToRemove) {
+        batch.delete(adminDb.collection('usernames').doc(usernameToRemove));
+      }
+
+      batch.set(adminDb.collection('auditLogs').doc(`acc_del_${Date.now()}_${targetUid.slice(0, 8)}`), {
+        actorUid: caller.uid,
+        actorEmail: caller.email || 'admin@academy',
+        actionType: 'admin_delete_account',
+        targetCollection: 'users',
+        targetId: targetUid,
+        summary: `حذف الحساب نهائياً: ${String(profileData.displayName || authRecord?.displayName || authRecord?.email || targetUid)}`,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+
+      await batch.commit();
+
+      res.json({ ok: true, uid: targetUid });
     } catch (err) {
       const explicitStatus = (err as { statusCode?: number }).statusCode;
       if (explicitStatus) {

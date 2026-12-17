@@ -2,26 +2,22 @@ import React, { useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { ROLE_JOURNEYS } from '../data/academyData';
 import { useAcademy } from '../context/AcademyContext';
-import { UserRole } from '../types/academy';
 
 export const JourneyExplorer: React.FC = () => {
-  const [activeRole, setActiveRole] = useState<UserRole>('student');
+  const [activeRole, setActiveRole] = useState<'student' | 'teacher'>('student');
   const { navigate } = useAcademy();
 
   const currentJourney = ROLE_JOURNEYS.find((j) => j.role === activeRole) ?? ROLE_JOURNEYS[0];
 
   const handleAction = () => {
     if (activeRole === 'student') navigate('register');
-    else if (activeRole === 'teacher') navigate('auth');
-    else navigate('admin-dashboard');
+    else navigate('auth');
   };
 
   const actionLabel =
     activeRole === 'student'
       ? 'ابدأ رحلة الطالب وسجّل الآن'
-      : activeRole === 'teacher'
-      ? 'دخول المعلمين المعتمدين'
-      : 'استعرض لوحة الإدارة والتنسيق';
+      : 'دخول المعلمين المعتمدين';
 
   return (
     <section className="py-16 sm:py-20 border-t border-[#E2D9C5]" aria-labelledby="journeys-heading">
@@ -33,7 +29,7 @@ export const JourneyExplorer: React.FC = () => {
               من التسجيل حتى حضور الحصة الأولى
             </h2>
             <p className="text-base leading-7 text-[#4B5851]">
-              صُمِّمت رحلة كل من الطالب والمعلم والإدارة بخطوات واضحة مترابطة، تمنع التشتت وتضمن انطلاق الحلقة الأولى في موعدها بدقة.
+              صُمِّمت رحلة الطالب والمعلم بخطوات واضحة مترابطة، تمنع التشتت وتضمن انطلاق الحلقة الأولى في موعدها بدقة.
             </p>
           </div>
 
@@ -46,8 +42,7 @@ export const JourneyExplorer: React.FC = () => {
               [
                 { id: 'student', label: 'رحلة الطالب' },
                 { id: 'teacher', label: 'رحلة المعلم' },
-                { id: 'admin', label: 'رحلة الإدارة' },
-              ] as { id: UserRole; label: string }[]
+              ] as { id: 'student' | 'teacher'; label: string }[]
             ).map((tab) => (
               <button
                 key={tab.id}

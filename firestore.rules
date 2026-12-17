@@ -103,8 +103,9 @@ service cloud.firestore {
     // ---------------------------------------------------------
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'displayName', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
+        && (!('username' in data) || (data.username is string && data.username.size() >= 3 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9._\\-]+$')))
         && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100
         && data.role in ['student', 'teacher', 'admin']
         && data.accountStatus in ['pending', 'approved', 'suspended']
@@ -654,6 +655,10 @@ service cloud.firestore {
       allow create: if isAdmin() && isValidId(adminId) && isValidAdminMarker(incoming()) && incoming().grantedAt == request.time;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    match /usernames/{usernameId} {
+      allow get, list, create, update, delete: if isAdmin();
     }
 
     match /courses/{courseId} {

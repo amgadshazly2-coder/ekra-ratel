@@ -99,6 +99,7 @@ export const HomePage: React.FC = () => {
     resetPassword,
     logout,
     refreshAuthUser,
+    registerLogoSecretClick,
   } = useAcademy();
 
   const [loginEmail, setLoginEmail] = useState('');
@@ -140,7 +141,7 @@ export const HomePage: React.FC = () => {
   const handleStandardLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!loginEmail.trim() || !loginPassword) {
-      setLoginError('يرجى إدخال البريد الإلكتروني وكلمة المرور.');
+      setLoginError('يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور.');
       return;
     }
     setLoginError('');
@@ -428,13 +429,13 @@ export const HomePage: React.FC = () => {
                       <div className="relative">
                         <Mail className="w-4 h-4 text-[#7D857E] absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <input
-                          type="email"
+                          type="text"
                           required
-                          autoComplete="email"
-                          aria-label="البريد الإلكتروني"
+                          autoComplete="username"
+                          aria-label="اسم المستخدم أو البريد الإلكتروني"
                           value={loginEmail}
                           onChange={(e) => setLoginEmail(e.target.value)}
-                          placeholder="البريد الإلكتروني"
+                          placeholder="اسم المستخدم أو البريد الإلكتروني"
                           className="w-full bg-white border border-[#E3D6BA] focus:border-[#0B4A35] focus:outline-none rounded-full py-2.5 pr-11 pl-4 text-sm text-[#18201C] placeholder:text-[#7D857E] shadow-inner"
                         />
                       </div>
@@ -533,7 +534,8 @@ export const HomePage: React.FC = () => {
             <div className="lg:col-span-8 xl:col-span-8 order-1 lg:order-2 flex flex-col items-center justify-center text-center lg:pl-20 xl:pl-44 space-y-4">
               <div className="space-y-2.5 animate-fade-up">
                 <h1
-                  className="font-display text-[clamp(3.3rem,6.5vw,5.6rem)] font-bold leading-[1.06] gold-gradient-text"
+                  onClick={registerLogoSecretClick}
+                  className="font-display text-[clamp(3.3rem,6.5vw,5.6rem)] font-bold leading-[1.06] gold-gradient-text touch-manipulation select-none"
                   style={{
                     filter: 'drop-shadow(0 8px 26px rgba(0, 0, 0, 0.65))',
                   }}

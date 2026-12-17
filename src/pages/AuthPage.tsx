@@ -69,7 +69,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
   const handleUnifiedLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!loginEmail.trim() || !loginPassword) {
-      setError('يرجى إدخال البريد الإلكتروني وكلمة المرور.');
+      setError('يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور.');
       return;
     }
     setError('');
@@ -448,16 +448,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
                 <form onSubmit={handleUnifiedLogin} className="space-y-4">
                   <div>
                     <label htmlFor="unified-login-email" className="block text-sm font-medium text-[#18201C] mb-1.5">
-                      البريد الإلكتروني
+                      اسم المستخدم أو البريد الإلكتروني
                     </label>
                     <input
                       id="unified-login-email"
-                      type="email"
+                      type="text"
                       required
-                      autoComplete="email"
+                      autoComplete="username"
                       value={loginEmail}
                       onChange={(e) => setLoginEmail(e.target.value)}
-                      placeholder="name@example.com"
+                      placeholder="username أو name@example.com"
                       className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
                     />
                   </div>

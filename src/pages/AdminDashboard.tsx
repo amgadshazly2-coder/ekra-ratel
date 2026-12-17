@@ -246,7 +246,7 @@ export const AdminDashboard: React.FC = () => {
                   className="inline-flex items-center gap-2 px-4 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs sm:text-sm font-semibold rounded-lg hover:bg-[#083628] cursor-pointer"
                 >
                   <UserPlus className="w-4 h-4" />
-                  <span>إدارة وإنشاء الحسابات الرسمية (F8)</span>
+                  <span>إدارة وإنشاء حسابات المديرين والمعلمين</span>
                 </button>
               </div>
             </div>

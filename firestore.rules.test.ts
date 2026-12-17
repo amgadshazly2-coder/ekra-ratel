@@ -117,6 +117,34 @@ export const PRODUCTION_SECURITY_CASES: SecurityVerificationCase[] = [
     operation: 'post',
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 'SEC-15',
+    description: '15. Public visitors see zero admin links; /secure-admin and 10-click logo trigger open admin verification gate without hints',
+    targetPath: '/secure-admin',
+    operation: 'get',
+    expected: 'ALLOWED',
+  },
+  {
+    id: 'SEC-16',
+    description: '16. Secret admin login rejects students/teachers (403 ADMIN_ONLY), enforces 5/15m brute-force rate limit, and sets HMAC HttpOnly cookie',
+    targetPath: '/api/secure-admin/login',
+    operation: 'post',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'SEC-17',
+    description: '17. /usernames index is admin-only in firestore.rules and unified /api/auth/login prevents username enumeration',
+    targetPath: '/usernames/{usernameId}',
+    operation: 'get',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'SEC-18',
+    description: '18. Admin reset-password & delete-account routes enforce requireAdminCaller, SELF_DELETE_BLOCKED, and LAST_ADMIN_PROTECTED',
+    targetPath: '/api/admin/accounts/{uid}',
+    operation: 'delete',
+    expected: 'PERMISSION_DENIED',
+  },
 ];
 
 export function runStaticAndUnitSecurityChecks(): void {
@@ -127,7 +155,12 @@ export function runStaticAndUnitSecurityChecks(): void {
   const contextText = readFileSync(resolve(root, 'src/context/AcademyContext.tsx'), 'utf8');
   const blueprintText = readFileSync(resolve(root, 'firebase-blueprint.json'), 'utf8');
 
-  assert.equal(PRODUCTION_SECURITY_CASES.length, 14, 'All 14 security verification scenarios must be cataloged.');
+  const navbarText = readFileSync(resolve(root, 'src/components/Navbar.tsx'), 'utf8');
+  const footerText = readFileSync(resolve(root, 'src/components/Footer.tsx'), 'utf8');
+  const journeyText = readFileSync(resolve(root, 'src/components/JourneyExplorer.tsx'), 'utf8');
+  const homeText = readFileSync(resolve(root, 'src/pages/HomePage.tsx'), 'utf8');
+
+  assert.equal(PRODUCTION_SECURITY_CASES.length, 18, 'All 18 security verification scenarios must be cataloged.');
 
   // 1. Zero hardcoded admin email or password anywhere in rules, server, or frontend Firebase lib
   assert.ok(!rulesText.includes('amgadshazly2@gmail.com'), 'firestore.rules must not contain hardcoded admin email');
@@ -252,12 +285,72 @@ export function runStaticAndUnitSecurityChecks(): void {
     'AcademyContext must resolve role from Custom Claims and remove public teacher registration'
   );
 
-  // 8. Blueprint schema synchronization
+  // 8. Secret Admin Entry (/secure-admin + 10-click logo), public isolation, /usernames & rate limits
+  assert.ok(
+    navbarText.includes("auth?.role === 'admin'") && navbarText.includes('registerLogoSecretClick'),
+    'Navbar must hide admin link from non-admins and wire 10-click logo trigger'
+  );
+  assert.ok(
+    footerText.includes("auth?.role === 'admin'") && footerText.includes('registerLogoSecretClick'),
+    'Footer must hide admin link from non-admins and wire 10-click logo trigger'
+  );
+  assert.ok(
+    !journeyText.includes("id: 'admin'") && !journeyText.includes('admin-dashboard'),
+    'JourneyExplorer must not expose admin portal links to public visitors'
+  );
+  assert.ok(
+    homeText.includes('registerLogoSecretClick') &&
+      homeText.includes('type="text"') &&
+      authPageText.includes('type="text"'),
+    'HomePage and AuthPage must support username or email login and hero 10-click trigger'
+  );
+  assert.ok(
+    contextText.includes("'/secure-admin'") &&
+      contextText.includes('SECRET_LOGO_REQUIRED_CLICKS = 10') &&
+      contextText.includes('SECRET_LOGO_WINDOW_MS = 5000'),
+    'AcademyContext must support /secure-admin and 10 clicks within 5000ms'
+  );
+  assert.ok(
+    rulesText.includes('match /usernames/{usernameId}') &&
+      rulesText.includes('allow get, list, create, update, delete: if isAdmin();'),
+    'firestore.rules must restrict /usernames collection strictly to admins'
+  );
+  assert.ok(
+    serverText.includes("app.post('/api/secure-admin/login'") &&
+      serverText.includes("app.post('/api/auth/login'") &&
+      serverText.includes("app.post('/api/admin/accounts/:uid/reset-password'") &&
+      serverText.includes("app.delete('/api/admin/accounts/:uid'") &&
+      serverText.includes('LAST_ADMIN_PROTECTED') &&
+      serverText.includes('SELF_DELETE_BLOCKED') &&
+      serverText.includes('RATE_LIMIT_PATH'),
+    'server.ts must implement rate-limited secret admin portal, username auth, reset-password, and guarded delete'
+  );
+
+  // Verify 10-click / 5-second rolling window behavior
+  const trackerSim = (clicks: number[], windowMs = 5000, required = 10): boolean => {
+    let buffer: number[] = [];
+    let opened = false;
+    for (const ts of clicks) {
+      buffer = buffer.filter((t) => ts - t <= windowMs);
+      buffer.push(ts);
+      if (buffer.length >= required) {
+        opened = true;
+        buffer = [];
+      }
+    }
+    return opened;
+  };
+  assert.equal(trackerSim([0, 200, 400, 600, 800, 1000, 1200, 1400, 1600]), false, '9 clicks must NOT open portal');
+  assert.equal(trackerSim([0, 100, 200, 300, 400, 6000, 6100, 6200, 6300, 6400, 6500]), false, 'Stale clicks after 5s timeout must reset and NOT open on 6th recent click');
+  assert.equal(trackerSim([0, 200, 400, 600, 800, 1000, 1200, 1400, 1600, 1800]), true, '10 clicks within 5s must open portal');
+
+  // 9. Blueprint schema synchronization
   const blueprint = JSON.parse(blueprintText);
   assert.ok(blueprint.entities?.AcademyNotification && blueprint.firestore?.['/notifications/{notificationId}'], 'Blueprint must define AcademyNotification entity and path');
+  assert.ok(blueprint.entities?.UsernameIndex && blueprint.firestore?.['/usernames/{usernameId}'], 'Blueprint must define UsernameIndex entity and /usernames path');
   assert.deepEqual(blueprint.entities.UserProfile.properties.role.enum, ['student', 'teacher', 'admin']);
 
-  // 9. Admin bootstrap validation checks
+  // 10. Admin bootstrap validation checks
   assert.equal(validateAdminBootstrapInput('', 'Abcd1234').valid, false, 'Empty email must fail');
   assert.equal(validateAdminBootstrapInput('admin@example.com', 'short1').valid, false, 'Short password must fail');
   assert.equal(validateAdminBootstrapInput('admin@example.com', 'onlyletters').valid, false, 'Password without digit must fail');

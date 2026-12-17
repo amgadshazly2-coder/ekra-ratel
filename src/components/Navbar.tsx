@@ -5,7 +5,7 @@ import { PageRoute } from '../types/academy';
 import { AcademyArchEmblem } from './GeometricOrnament';
 
 export const Navbar: React.FC = () => {
-  const { route, navigate, auth, logout } = useAcademy();
+  const { route, navigate, auth, logout, registerLogoSecretClick } = useAcademy();
   const [portalMenuOpen, setPortalMenuOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
@@ -114,8 +114,11 @@ export const Navbar: React.FC = () => {
         {/* Right Zone (RTL start): Brand emblem & title matching reference image */}
         <button
           type="button"
-          onClick={() => handleRouteNav('home')}
-          className="inline-flex items-center gap-2.5 text-right whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E7C374]"
+          onClick={() => {
+            registerLogoSecretClick();
+            handleRouteNav('home');
+          }}
+          className="inline-flex items-center gap-2.5 text-right whitespace-nowrap shrink-0 cursor-pointer touch-manipulation select-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E7C374]"
         >
           <AcademyArchEmblem className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 drop-shadow-md" />
           <div className="leading-tight">
@@ -220,13 +223,15 @@ export const Navbar: React.FC = () => {
                 >
                   لوحة المعلم
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleRouteNav('admin-dashboard')}
-                  className="w-full text-right px-4 py-2 text-sm text-[#18201C] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
-                >
-                  لوحة الإدارة
-                </button>
+                {auth?.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => handleRouteNav('admin-dashboard')}
+                    className="w-full text-right px-4 py-2 text-sm text-[#18201C] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
+                  >
+                    لوحة الإدارة
+                  </button>
+                )}
 
                 {auth && (
                   <>

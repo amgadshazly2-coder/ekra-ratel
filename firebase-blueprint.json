@@ -6,6 +6,7 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9._\\-]+$" },
         "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
         "role": { "type": "string", "enum": ["student", "teacher", "admin"] },
         "accountStatus": { "type": "string", "enum": ["pending", "approved", "suspended"] },
@@ -38,6 +39,18 @@
         "grantedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "grantedAt"]
+    },
+    "UsernameIndex": {
+      "title": "UsernameIndex",
+      "description": "Admin-only private lookup mapping normalized usernames to UID and Auth email.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9._\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 150 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "email", "updatedAt"]
     },
     "CourseCatalogItem": {
       "title": "CourseCatalogItem",
@@ -469,6 +482,10 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminMarker" },
       "description": "Admin authorization registry."
+    },
+    "/usernames/{usernameId}": {
+      "schema": { "$ref": "#/entities/UsernameIndex" },
+      "description": "Private username lookup index accessible exclusively to administrators."
     },
     "/courses/{courseId}": {
       "schema": { "$ref": "#/entities/CourseCatalogItem" },

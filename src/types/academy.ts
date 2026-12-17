@@ -59,6 +59,7 @@ export interface RoleJourney {
 
 export interface UserProfileRecord {
   uid: string;
+  username?: string;
   displayName: string;
   role: UserRole;
   accountStatus: AccountStatus;
@@ -425,6 +426,7 @@ export interface Surah {
 
 export interface AuthSession {
   uid: string;
+  username?: string;
   role: UserRole;
   name: string;
   email: string;
@@ -434,6 +436,7 @@ export interface AuthSession {
 
 export interface ManagedAccountRecord {
   uid: string;
+  username?: string;
   displayName: string;
   email: string;
   phone: string;
@@ -456,8 +459,9 @@ export interface ManagedAccountRecord {
 }
 
 export interface CreateManagedAccountPayload {
+  username: string;
   fullName: string;
-  email: string;
+  email?: string;
   password: string;
   confirmPassword: string;
   role: 'teacher' | 'admin';
@@ -474,6 +478,8 @@ export interface CreateManagedAccountPayload {
 export interface UpdateManagedAccountPayload {
   accountStatus?: AccountStatus;
   role?: UserRole;
+  username?: string;
+  email?: string;
   fullName?: string;
   phone?: string;
   qualifications?: string;

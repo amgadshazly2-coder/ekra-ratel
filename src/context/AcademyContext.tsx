@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   User,
   createUserWithEmailAndPassword,
@@ -104,14 +104,25 @@ interface AcademyContextValue {
   }) => Promise<void>;
   logout: () => Promise<void>;
   adminAccountModalOpen: boolean;
+  secretAdminVerified: boolean;
   openAdminAccountModal: () => void;
+  openSecretAdminModal: () => void;
   closeAdminAccountModal: () => void;
+  registerLogoSecretClick: () => void;
+  loginToSecretAdminPortal: (usernameOrEmail: string, password: string) => Promise<void>;
+  verifySecretAdminSession: () => Promise<boolean>;
   fetchManagedAccounts: () => Promise<ManagedAccountRecord[]>;
   createManagedAccount: (payload: CreateManagedAccountPayload) => Promise<ManagedAccountRecord>;
   updateManagedAccount: (
     uid: string,
     payload: UpdateManagedAccountPayload
   ) => Promise<ManagedAccountRecord>;
+  resetManagedAccountPassword: (
+    uid: string,
+    newPassword: string,
+    confirmPassword: string
+  ) => Promise<void>;
+  deleteManagedAccount: (uid: string) => Promise<void>;
   coursesCatalog: Course[];
   enrollments: StudentEnrollment[];
   courseAccessGrants: CourseAccessGrant[];
@@ -368,24 +379,49 @@ const VALID_ROUTES: PageRoute[] = [
   'contact',
 ];
 
-function parseHash(): { route: PageRoute; courseId: CourseId } {
-  if (typeof window === 'undefined') {
-    return { route: 'home', courseId: 'noor-albayan' };
+export const SECRET_LOGO_REQUIRED_CLICKS = 10;
+export const SECRET_LOGO_WINDOW_MS = 5000;
+
+export function advanceLogoSecretTapTracker(
+  timestamps: number[],
+  nowMs: number
+): { triggered: boolean; nextTimestamps: number[] } {
+  const recent = timestamps.filter((t) => nowMs - t <= SECRET_LOGO_WINDOW_MS);
+  recent.push(nowMs);
+  if (recent.length >= SECRET_LOGO_REQUIRED_CLICKS) {
+    return { triggered: true, nextTimestamps: [] };
   }
+  return { triggered: false, nextTimestamps: recent };
+}
+
+function parseLocationState(): { route: PageRoute; courseId: CourseId; openSecretAdmin: boolean } {
+  if (typeof window === 'undefined') {
+    return { route: 'home', courseId: 'noor-albayan', openSecretAdmin: false };
+  }
+  const pathname = window.location.pathname.replace(/\/+$/, '');
+  if (pathname === '/secure-admin') {
+    return { route: 'home', courseId: 'noor-albayan', openSecretAdmin: true };
+  }
+  if (pathname === '/admin') {
+    return { route: 'admin-dashboard', courseId: 'noor-albayan', openSecretAdmin: false };
+  }
+
   const raw = window.location.hash.replace(/^#/, '');
-  if (!raw) return { route: 'home', courseId: 'noor-albayan' };
-  if (raw === 'student-auth') return { route: 'register', courseId: 'noor-albayan' };
-  if (raw === 'teacher-auth' || raw === 'login') return { route: 'auth', courseId: 'noor-albayan' };
+  if (!raw) return { route: 'home', courseId: 'noor-albayan', openSecretAdmin: false };
+  if (raw === 'secure-admin') return { route: 'home', courseId: 'noor-albayan', openSecretAdmin: true };
+  if (raw === 'admin') return { route: 'admin-dashboard', courseId: 'noor-albayan', openSecretAdmin: false };
+  if (raw === 'student-auth') return { route: 'register', courseId: 'noor-albayan', openSecretAdmin: false };
+  if (raw === 'teacher-auth' || raw === 'login') return { route: 'auth', courseId: 'noor-albayan', openSecretAdmin: false };
   if (raw.startsWith('course/')) {
     const cid = raw.replace('course/', '') as CourseId;
     if (cid === 'noor-albayan' || cid === 'tuhfat-alatfal' || cid === 'tajweed-correction') {
-      return { route: 'course-detail', courseId: cid };
+      return { route: 'course-detail', courseId: cid, openSecretAdmin: false };
     }
   }
   if (VALID_ROUTES.includes(raw as PageRoute)) {
-    return { route: raw as PageRoute, courseId: 'noor-albayan' };
+    return { route: raw as PageRoute, courseId: 'noor-albayan', openSecretAdmin: false };
   }
-  return { route: 'home', courseId: 'noor-albayan' };
+  return { route: 'home', courseId: 'noor-albayan', openSecretAdmin: false };
 }
 
 function formatTs(val: unknown): string {
@@ -419,13 +455,16 @@ function dateInputToTimestamp(dateStr?: string | null, endOfDay = false): Timest
 }
 
 export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const initialHash = parseHash();
-  const [route, setRoute] = useState<PageRoute>(initialHash.route);
-  const [selectedCourseId, setSelectedCourseId] = useState<CourseId>(initialHash.courseId);
+  const initialLocation = parseLocationState();
+  const [route, setRoute] = useState<PageRoute>(initialLocation.route);
+  const [selectedCourseId, setSelectedCourseId] = useState<CourseId>(initialLocation.courseId);
   const [enrollmentDrawerCourseId, setEnrollmentDrawerCourseId] = useState<CourseId | null>(null);
   const openEnrollmentDrawer = (courseId: CourseId) => setEnrollmentDrawerCourseId(courseId);
   const closeEnrollmentDrawer = () => setEnrollmentDrawerCourseId(null);
-  const [adminAccountModalOpen, setAdminAccountModalOpen] = useState(false);
+  const [adminAccountModalOpen, setAdminAccountModalOpen] = useState(initialLocation.openSecretAdmin);
+  const [secretAdminVerified, setSecretAdminVerified] = useState(false);
+  const logoClickTimestampsRef = useRef<number[]>([]);
+  const logoResetTimerRef = useRef<number | null>(null);
 
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -491,15 +530,25 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   });
 
   useEffect(() => {
-    const onHashChange = () => {
-      const parsed = parseHash();
+    const syncLocation = () => {
+      const parsed = parseLocationState();
       setRoute(parsed.route);
       if (parsed.route === 'course-detail') {
         setSelectedCourseId(parsed.courseId);
       }
+      if (parsed.openSecretAdmin) {
+        setAdminAccountModalOpen(true);
+      }
     };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    window.addEventListener('hashchange', syncLocation);
+    window.addEventListener('popstate', syncLocation);
+    return () => {
+      window.removeEventListener('hashchange', syncLocation);
+      window.removeEventListener('popstate', syncLocation);
+      if (logoResetTimerRef.current) {
+        window.clearTimeout(logoResetTimerRef.current);
+      }
+    };
   }, []);
 
   // Load public courses catalog overrides once (quota-efficient getDocs)
@@ -630,6 +679,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const d = profSnap.data();
         profile = {
           uid: d.uid,
+          username: typeof d.username === 'string' ? d.username : undefined,
           displayName: d.displayName,
           role: d.role,
           accountStatus: d.accountStatus,
@@ -669,6 +719,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const session: AuthSession = {
       uid: user.uid,
       role: resolvedRole,
+      username: profile?.username,
       name:
         profile?.displayName ||
         pendingReg?.name ||
@@ -1598,11 +1649,40 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  const loginWithEmail = async (email: string, password: string): Promise<AuthSession> => {
+  const loginWithEmail = async (identifier: string, password: string): Promise<AuthSession> => {
+    const cleaned = identifier.trim();
+    if (!cleaned || !password) {
+      throw new Error('يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور.');
+    }
     try {
-      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-      return resolveUserSession(cred.user, true);
+      const resp = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ identifier: cleaned, password }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        email?: string;
+        code?: string;
+        message?: string;
+      };
+
+      if (resp.ok && data.email) {
+        const cred = await signInWithEmailAndPassword(auth, data.email, password);
+        return resolveUserSession(cred.user, true);
+      }
+
+      if (resp.status === 503 && cleaned.includes('@')) {
+        const cred = await signInWithEmailAndPassword(auth, cleaned, password);
+        return resolveUserSession(cred.user, true);
+      }
+
+      throw new Error(data.message || 'اسم المستخدم أو كلمة المرور غير صحيحة.');
     } catch (err) {
+      if (err instanceof Error && !('code' in err)) {
+        throw err;
+      }
       const formatted = formatFirebaseAuthError(err);
       throw Object.assign(new Error(formatted.message), { code: formatted.code });
     }
@@ -1679,9 +1759,43 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const logout = async () => {
     setAdminAccountModalOpen(false);
+    setSecretAdminVerified(false);
+    await fetch('/api/secure-admin/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
     await signOut(auth);
     navigate('home');
   };
+
+  const verifySecretAdminSession = useCallback(async (): Promise<boolean> => {
+    try {
+      const headers: Record<string, string> = {};
+      if (
+        firebaseUser &&
+        firebaseUser.emailVerified &&
+        authSession?.role === 'admin' &&
+        authSession.accountStatus === 'approved'
+      ) {
+        const token = await firebaseUser.getIdToken();
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const resp = await fetch('/api/secure-admin/session', {
+        credentials: 'include',
+        headers,
+      });
+      const data = (await resp.json().catch(() => ({}))) as { verified?: boolean };
+      const ok = Boolean(resp.ok && data.verified);
+      setSecretAdminVerified(ok);
+      return ok;
+    } catch {
+      setSecretAdminVerified(false);
+      return false;
+    }
+  }, [firebaseUser, authSession?.role, authSession?.accountStatus]);
+
+  useEffect(() => {
+    if (adminAccountModalOpen) {
+      void verifySecretAdminSession();
+    }
+  }, [adminAccountModalOpen, verifySecretAdminSession]);
 
   const openAdminAccountModal = () => {
     if (
@@ -1694,8 +1808,64 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
+  const openSecretAdminModal = () => {
+    setAdminAccountModalOpen(true);
+  };
+
   const closeAdminAccountModal = () => {
     setAdminAccountModalOpen(false);
+    if (typeof window !== 'undefined') {
+      const p = window.location.pathname.replace(/\/+$/, '');
+      if (p === '/secure-admin') {
+        window.history.replaceState(null, '', '/');
+      } else if (window.location.hash === '#secure-admin') {
+        window.location.hash = '#home';
+      }
+    }
+  };
+
+  const registerLogoSecretClick = () => {
+    if (logoResetTimerRef.current) {
+      window.clearTimeout(logoResetTimerRef.current);
+      logoResetTimerRef.current = null;
+    }
+    const res = advanceLogoSecretTapTracker(logoClickTimestampsRef.current, Date.now());
+    logoClickTimestampsRef.current = res.nextTimestamps;
+    if (res.triggered) {
+      openSecretAdminModal();
+      return;
+    }
+    logoResetTimerRef.current = window.setTimeout(() => {
+      logoClickTimestampsRef.current = [];
+      logoResetTimerRef.current = null;
+    }, SECRET_LOGO_WINDOW_MS);
+  };
+
+  const loginToSecretAdminPortal = async (usernameOrEmail: string, password: string) => {
+    const cleaned = usernameOrEmail.trim();
+    if (!cleaned || !password) {
+      throw new Error('يرجى إدخال اسم المستخدم وكلمة المرور.');
+    }
+    const resp = await fetch('/api/secure-admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ username: cleaned, password }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      resolvedEmail?: string;
+      message?: string;
+    };
+    if (!resp.ok || !data.resolvedEmail) {
+      throw new Error(data.message || 'تعذر التحقق من حساب الإدارة.');
+    }
+    const cred = await signInWithEmailAndPassword(auth, data.resolvedEmail, password);
+    const session = await resolveUserSession(cred.user, true);
+    if (session.role !== 'admin' || session.accountStatus === 'suspended') {
+      throw new Error('هذا المدخل مقتصر على حسابات الإدارة المصرح لها فقط.');
+    }
+    setSecretAdminVerified(true);
   };
 
   const getVerifiedAdminToken = async (): Promise<string> => {
@@ -1713,6 +1883,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const fetchManagedAccounts = async (): Promise<ManagedAccountRecord[]> => {
     const idToken = await getVerifiedAdminToken();
     const res = await fetch('/api/admin/accounts', {
+      credentials: 'include',
       headers: { Authorization: `Bearer ${idToken}` },
     });
     const data = (await res.json().catch(() => ({}))) as {
@@ -1731,6 +1902,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const idToken = await getVerifiedAdminToken();
     const res = await fetch('/api/admin/accounts', {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
@@ -1754,6 +1926,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const idToken = await getVerifiedAdminToken();
     const res = await fetch(`/api/admin/accounts/${encodeURIComponent(uid)}`, {
       method: 'PATCH',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
@@ -1768,6 +1941,42 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       throw new Error(data.message || 'تعذر تحديث الحساب.');
     }
     return data.account;
+  };
+
+  const resetManagedAccountPassword = async (
+    uid: string,
+    newPassword: string,
+    confirmPassword: string
+  ): Promise<void> => {
+    const idToken = await getVerifiedAdminToken();
+    const res = await fetch(`/api/admin/accounts/${encodeURIComponent(uid)}/reset-password`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ newPassword, confirmPassword }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { message?: string };
+    if (!res.ok) {
+      throw new Error(data.message || 'تعذر إعادة تعيين كلمة المرور.');
+    }
+  };
+
+  const deleteManagedAccount = async (uid: string): Promise<void> => {
+    const idToken = await getVerifiedAdminToken();
+    const res = await fetch(`/api/admin/accounts/${encodeURIComponent(uid)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    const data = (await res.json().catch(() => ({}))) as { message?: string };
+    if (!res.ok) {
+      throw new Error(data.message || 'تعذر حذف الحساب.');
+    }
   };
 
   const markNotificationRead = async (notificationId: string) => {
@@ -3464,11 +3673,18 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         saveStudentProfile,
         logout,
         adminAccountModalOpen,
+        secretAdminVerified,
         openAdminAccountModal,
+        openSecretAdminModal,
         closeAdminAccountModal,
+        registerLogoSecretClick,
+        loginToSecretAdminPortal,
+        verifySecretAdminSession,
         fetchManagedAccounts,
         createManagedAccount,
         updateManagedAccount,
+        resetManagedAccountPassword,
+        deleteManagedAccount,
         coursesCatalog,
         enrollments,
         courseAccessGrants,
