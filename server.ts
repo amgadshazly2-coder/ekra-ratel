@@ -3,15 +3,13 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { createRequire } from 'module';
-import { fileURLToPath } from 'url';
-import { pathToFileURL } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
+import agoraTokenPkg from 'agora-token';
 import { initializeApp, getApps, getApp, cert, applicationDefault, type ServiceAccount } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 
-const require = createRequire(import.meta.url);
-const { RtcTokenBuilder, RtcRole } = require('agora-token') as {
+const { RtcTokenBuilder, RtcRole } = agoraTokenPkg as unknown as {
   RtcTokenBuilder: {
     buildTokenWithUserAccount: (
       appId: string,
@@ -29,8 +27,14 @@ const { RtcTokenBuilder, RtcRole } = require('agora-token') as {
   };
 };
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __currentFile =
+  typeof __filename === 'string' && __filename
+    ? __filename
+    : typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url
+    ? fileURLToPath(import.meta.url)
+    : path.join(process.cwd(), 'server.ts');
+const __currentDir =
+  typeof __dirname === 'string' && __dirname ? __dirname : path.dirname(__currentFile);
 
 interface AppletFirebaseConfig {
   projectId: string;
@@ -39,47 +43,34 @@ interface AppletFirebaseConfig {
 }
 
 function loadAppletFirebaseConfig(): AppletFirebaseConfig {
-  try {
-    const loaded = require('./firebase-applet-config.json') as Partial<AppletFirebaseConfig>;
-    if (loaded?.projectId) {
-      return {
-        projectId: loaded.projectId,
-        apiKey: loaded.apiKey,
-        firestoreDatabaseId: loaded.firestoreDatabaseId,
-      };
-    }
-  } catch {
-    // Fall through to filesystem/env resolution
-  }
-
   const candidates = [
-    path.resolve(__dirname, 'firebase-applet-config.json'),
-    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
-    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.join(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(__currentDir, 'firebase-applet-config.json'),
+    path.resolve(__currentDir, '..', 'firebase-applet-config.json'),
   ];
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      const parsed = JSON.parse(fs.readFileSync(candidate, 'utf-8')) as Partial<AppletFirebaseConfig>;
-      if (parsed?.projectId) {
-        return {
-          projectId: parsed.projectId,
-          apiKey: parsed.apiKey,
-          firestoreDatabaseId: parsed.firestoreDatabaseId,
-        };
+    try {
+      if (fs.existsSync(candidate)) {
+        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf-8')) as Partial<AppletFirebaseConfig>;
+        if (parsed?.projectId) {
+          return {
+            projectId: parsed.projectId,
+            apiKey: parsed.apiKey,
+            firestoreDatabaseId: parsed.firestoreDatabaseId,
+          };
+        }
       }
+    } catch {
+      // Try next candidate
     }
   }
 
-  const envProjectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
-  if (envProjectId) {
-    return {
-      projectId: envProjectId,
-      apiKey: process.env.FIREBASE_WEB_API_KEY || process.env.FIREBASE_API_KEY,
-      firestoreDatabaseId: process.env.FIREBASE_FIRESTORE_DATABASE_ID || '(default)',
-    };
-  }
-
-  throw new Error('Could not locate firebase-applet-config.json or FIREBASE_PROJECT_ID.');
+  return {
+    projectId: (process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0387679680').trim(),
+    apiKey: process.env.FIREBASE_WEB_API_KEY || process.env.FIREBASE_API_KEY,
+    firestoreDatabaseId:
+      (process.env.FIREBASE_FIRESTORE_DATABASE_ID || 'ai-studio-fc79b8ef-f04c-4506-b462-169f1f0e55f3').trim(),
+  };
 }
 
 const firebaseConfig = loadAppletFirebaseConfig();
@@ -204,14 +195,22 @@ function parseServiceAccountJson(rawJson: string): ParsedServiceAccount {
   }
 
   if (typeof parsed.private_key === 'string') {
-    parsed.private_key = parsed.private_key
+    let key = parsed.private_key
       .replace(/\\\\n/g, '\n')
       .replace(/\\n/g, '\n')
       .replace(/\r\n/g, '\n')
       .trim();
-    if (!parsed.private_key.endsWith('\n')) {
-      parsed.private_key += '\n';
+    // Handle case where newlines inside PEM body were flattened to spaces
+    if (!key.includes('\n') && key.includes('-----BEGIN PRIVATE KEY-----')) {
+      key = key
+        .replace('-----BEGIN PRIVATE KEY----- ', '-----BEGIN PRIVATE KEY-----\n')
+        .replace(' -----END PRIVATE KEY-----', '\n-----END PRIVATE KEY-----')
+        .replace(/ +/g, '\n');
     }
+    if (!key.endsWith('\n')) {
+      key += '\n';
+    }
+    parsed.private_key = key;
   }
 
   if (!parsed.client_email || typeof parsed.client_email !== 'string') {
@@ -255,7 +254,10 @@ function initAdminAppInstance() {
       });
     } catch (err) {
       const code =
-        typeof err === 'object' && err !== null && 'code' in err && String((err as { code?: unknown }).code) === 'FIREBASE_PROJECT_ID_MISMATCH'
+        typeof err === 'object' &&
+        err !== null &&
+        'code' in err &&
+        String((err as { code?: unknown }).code) === 'FIREBASE_PROJECT_ID_MISMATCH'
           ? 'FIREBASE_PROJECT_ID_MISMATCH'
           : 'FIREBASE_SERVICE_ACCOUNT_JSON_INVALID';
       parsedServiceAccountProjectMatch = code === 'FIREBASE_PROJECT_ID_MISMATCH' ? false : null;
@@ -269,7 +271,6 @@ function initAdminAppInstance() {
             : 'تعذر قراءة أو تحليل متغير البيئة FIREBASE_SERVICE_ACCOUNT_JSON (تأكد من صحة صيغة JSON ومفتاح private_key).',
       };
       logAdminSdkDiagnostic('init.service_account_json', err, { diagnosticCode: code });
-      // Safe placeholder initialization without credentials so module loads cleanly without leaking or hanging
       return initializeApp({ projectId: FIREBASE_PROJECT_ID });
     }
   }
@@ -287,10 +288,20 @@ function initAdminAppInstance() {
     return initializeApp({ projectId: FIREBASE_PROJECT_ID });
   }
 
-  return initializeApp({
-    credential: applicationDefault(),
-    projectId: FIREBASE_PROJECT_ID,
-  });
+  try {
+    return initializeApp({
+      credential: applicationDefault(),
+      projectId: FIREBASE_PROJECT_ID,
+    });
+  } catch (err) {
+    adminSdkDiagnostic = {
+      code: 'ADMIN_SDK_INIT_FAILED',
+      safeReason: redactSecretsForLog(err instanceof Error ? err.message : String(err)),
+      message: 'تعذر تهيئة Firebase Admin SDK على الخادم.',
+    };
+    logAdminSdkDiagnostic('init.application_default', err);
+    return initializeApp({ projectId: FIREBASE_PROJECT_ID });
+  }
 }
 
 const adminApp = initAdminAppInstance();
@@ -1052,6 +1063,48 @@ function handleAdminSdkError(
       code: 'ADMIN_SDK_IAM_REQUIRED',
       message:
         'تعذر تنفيذ إدارة الحسابات عبر Firebase Admin SDK على الخادم. تأكد من إعداد متغير البيئة FIREBASE_SERVICE_ACCOUNT_JSON على الخادم (أو منح حساب الخدمة صلاحيات roles/firebaseauth.admin و roles/datastore.user على المشروع).',
+    };
+  }
+  if (
+    code === '14' ||
+    code === '4' ||
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    msg.includes('14 UNAVAILABLE') ||
+    msg.includes('4 DEADLINE_EXCEEDED') ||
+    msg.includes('ETIMEDOUT') ||
+    msg.includes('ECONNRESET')
+  ) {
+    return {
+      status: 503,
+      code: 'FIRESTORE_UNAVAILABLE',
+      message: 'تعذر الوصول إلى قاعدة بيانات Firestore مؤقتاً. يرجى المحاولة بعد لحظات.',
+    };
+  }
+  if (
+    code === '8' ||
+    code === 'resource-exhausted' ||
+    msg.includes('8 RESOURCE_EXHAUSTED') ||
+    msg.includes('Quota exceeded')
+  ) {
+    return {
+      status: 503,
+      code: 'FIRESTORE_QUOTA_EXCEEDED',
+      message: 'تم تجاوز حصة القراءة/الكتابة اليومية في قاعدة بيانات Firestore.',
+    };
+  }
+  if (code === '9' || code === 'failed-precondition' || msg.includes('9 FAILED_PRECONDITION')) {
+    return {
+      status: 503,
+      code: 'FIRESTORE_PRECONDITION_FAILED',
+      message: 'تعذر تنفيذ الاستعلام في Firestore بسبب شرط مسبق أو فهرس مطلوب.',
+    };
+  }
+  if (code === '3' || code === 'invalid-argument' || msg.includes('3 INVALID_ARGUMENT')) {
+    return {
+      status: 503,
+      code: 'FIRESTORE_INVALID_ARGUMENT',
+      message: `معاملات الاتصال بقاعدة بيانات Firestore غير صالحة (${FIRESTORE_DATABASE_ID}).`,
     };
   }
   if (code === 'auth/email-already-exists') {
@@ -3711,7 +3764,7 @@ export async function startServer(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = path.resolve(__currentDir, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
@@ -3727,6 +3780,9 @@ export async function startServer(): Promise<void> {
 const isDirectEntrypoint =
   typeof process !== 'undefined' &&
   !process.env.VERCEL &&
+  typeof import.meta !== 'undefined' &&
+  typeof import.meta.url === 'string' &&
+  Boolean(import.meta.url) &&
   Array.isArray(process.argv) &&
   Boolean(process.argv[1]) &&
   import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
