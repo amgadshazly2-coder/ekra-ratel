@@ -32,14 +32,57 @@ const { RtcTokenBuilder, RtcRole } = require('agora-token') as {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const firebaseConfigPath = fs.existsSync(path.resolve(__dirname, 'firebase-applet-config.json'))
-  ? path.resolve(__dirname, 'firebase-applet-config.json')
-  : path.resolve(process.cwd(), 'firebase-applet-config.json');
-const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8')) as {
+interface AppletFirebaseConfig {
   projectId: string;
   apiKey?: string;
   firestoreDatabaseId?: string;
-};
+}
+
+function loadAppletFirebaseConfig(): AppletFirebaseConfig {
+  try {
+    const loaded = require('./firebase-applet-config.json') as Partial<AppletFirebaseConfig>;
+    if (loaded?.projectId) {
+      return {
+        projectId: loaded.projectId,
+        apiKey: loaded.apiKey,
+        firestoreDatabaseId: loaded.firestoreDatabaseId,
+      };
+    }
+  } catch {
+    // Fall through to filesystem/env resolution
+  }
+
+  const candidates = [
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      const parsed = JSON.parse(fs.readFileSync(candidate, 'utf-8')) as Partial<AppletFirebaseConfig>;
+      if (parsed?.projectId) {
+        return {
+          projectId: parsed.projectId,
+          apiKey: parsed.apiKey,
+          firestoreDatabaseId: parsed.firestoreDatabaseId,
+        };
+      }
+    }
+  }
+
+  const envProjectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
+  if (envProjectId) {
+    return {
+      projectId: envProjectId,
+      apiKey: process.env.FIREBASE_WEB_API_KEY || process.env.FIREBASE_API_KEY,
+      firestoreDatabaseId: process.env.FIREBASE_FIRESTORE_DATABASE_ID || '(default)',
+    };
+  }
+
+  throw new Error('Could not locate firebase-applet-config.json or FIREBASE_PROJECT_ID.');
+}
+
+const firebaseConfig = loadAppletFirebaseConfig();
 
 const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 const FIREBASE_API_KEY = (
@@ -61,6 +104,77 @@ interface ParsedServiceAccount extends ServiceAccount {
   private_key?: string;
 }
 
+interface AdminSdkDiagnostic {
+  code: string;
+  message: string;
+  safeReason: string;
+}
+
+function redactSecretsForLog(text: string): string {
+  return text
+    .replace(/-----BEGIN[^-]+-----[\s\S]*?-----END[^-]+-----/g, '[REDACTED_PRIVATE_KEY]')
+    .replace(/"private_key"\s*:\s*"[^"]*"/g, '"private_key":"[REDACTED]"')
+    .replace(/"private_key_id"\s*:\s*"[^"]*"/g, '"private_key_id":"[REDACTED]"')
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_API_KEY]')
+    .slice(0, 400);
+}
+
+function logAdminSdkDiagnostic(stage: string, err: unknown, extra?: Record<string, unknown>): void {
+  const errObj = err as { code?: unknown; message?: unknown; name?: unknown } | null;
+  const rawMessage =
+    err instanceof Error
+      ? err.message
+      : typeof errObj?.message === 'string'
+      ? errObj.message
+      : String(err || 'Unknown error');
+  const payload = {
+    stage,
+    code: errObj && 'code' in errObj ? String(errObj.code ?? '') : undefined,
+    name: err instanceof Error ? err.name : undefined,
+    message: redactSecretsForLog(rawMessage),
+    projectId: FIREBASE_PROJECT_ID,
+    databaseId: FIRESTORE_DATABASE_ID,
+    isVercel: Boolean(process.env.VERCEL),
+    hasServiceAccountEnv: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim()),
+    ...extra,
+  };
+  console.error('[firebase-admin-diagnostic]', JSON.stringify(payload));
+}
+
+function escapeRawControlCharsInJsonStrings(input: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i]!;
+    if (escaped) {
+      out += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inString) {
+      out += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      out += ch;
+      continue;
+    }
+    if (inString && ch === '\n') {
+      out += '\\n';
+      continue;
+    }
+    if (inString && ch === '\r') {
+      out += '\\r';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 function parseServiceAccountJson(rawJson: string): ParsedServiceAccount {
   let normalized = rawJson.trim();
   if (
@@ -69,17 +183,64 @@ function parseServiceAccountJson(rawJson: string): ParsedServiceAccount {
   ) {
     normalized = normalized.slice(1, -1).trim();
   }
-  const parsed = JSON.parse(normalized) as ParsedServiceAccount;
-  if (typeof parsed.private_key === 'string') {
-    parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+
+  // Allow base64-encoded JSON if an operator stored base64 in Vercel env
+  if (!normalized.startsWith('{')) {
+    try {
+      const decoded = Buffer.from(normalized, 'base64').toString('utf-8').trim();
+      if (decoded.startsWith('{')) {
+        normalized = decoded;
+      }
+    } catch {
+      // Keep original string for JSON.parse error reporting
+    }
   }
-  if (!parsed.client_email || !parsed.private_key) {
-    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is missing client_email or private_key.');
+
+  let parsed: ParsedServiceAccount;
+  try {
+    parsed = JSON.parse(normalized) as ParsedServiceAccount;
+  } catch {
+    parsed = JSON.parse(escapeRawControlCharsInJsonStrings(normalized)) as ParsedServiceAccount;
+  }
+
+  if (typeof parsed.private_key === 'string') {
+    parsed.private_key = parsed.private_key
+      .replace(/\\\\n/g, '\n')
+      .replace(/\\n/g, '\n')
+      .replace(/\r\n/g, '\n')
+      .trim();
+    if (!parsed.private_key.endsWith('\n')) {
+      parsed.private_key += '\n';
+    }
+  }
+
+  if (!parsed.client_email || typeof parsed.client_email !== 'string') {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is missing client_email.');
+  }
+  if (
+    !parsed.private_key ||
+    typeof parsed.private_key !== 'string' ||
+    !parsed.private_key.includes('BEGIN') ||
+    !parsed.private_key.includes('PRIVATE KEY')
+  ) {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON has an invalid or missing private_key PEM.');
+  }
+  if (!parsed.project_id || typeof parsed.project_id !== 'string') {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON is missing project_id.');
+  }
+  if (parsed.project_id.trim() !== FIREBASE_PROJECT_ID) {
+    throw Object.assign(
+      new Error(
+        `Service account project_id mismatch (expected ${FIREBASE_PROJECT_ID}, got ${parsed.project_id.trim()}).`
+      ),
+      { code: 'FIREBASE_PROJECT_ID_MISMATCH' }
+    );
   }
   return parsed;
 }
 
-let adminSdkInitError: string | null = null;
+let adminSdkDiagnostic: AdminSdkDiagnostic | null = null;
+let parsedServiceAccountProjectMatch: boolean | null = null;
 
 function initAdminAppInstance() {
   if (getApps().length > 0) return getApp();
@@ -87,17 +248,45 @@ function initAdminAppInstance() {
   if (serviceAccountJson) {
     try {
       const serviceAccount = parseServiceAccountJson(serviceAccountJson);
+      parsedServiceAccountProjectMatch = serviceAccount.project_id?.trim() === FIREBASE_PROJECT_ID;
       return initializeApp({
         credential: cert(serviceAccount),
-        projectId: serviceAccount.project_id || FIREBASE_PROJECT_ID,
+        projectId: FIREBASE_PROJECT_ID,
       });
     } catch (err) {
-      adminSdkInitError =
-        err instanceof Error
-          ? err.message
-          : 'تعذر تحليل متغير البيئة FIREBASE_SERVICE_ACCOUNT_JSON.';
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err && String((err as { code?: unknown }).code) === 'FIREBASE_PROJECT_ID_MISMATCH'
+          ? 'FIREBASE_PROJECT_ID_MISMATCH'
+          : 'FIREBASE_SERVICE_ACCOUNT_JSON_INVALID';
+      parsedServiceAccountProjectMatch = code === 'FIREBASE_PROJECT_ID_MISMATCH' ? false : null;
+      const safeReason = redactSecretsForLog(err instanceof Error ? err.message : String(err));
+      adminSdkDiagnostic = {
+        code,
+        safeReason,
+        message:
+          code === 'FIREBASE_PROJECT_ID_MISMATCH'
+            ? `معرّف المشروع في FIREBASE_SERVICE_ACCOUNT_JSON لا يطابق مشروع Firebase الحالي (${FIREBASE_PROJECT_ID}).`
+            : 'تعذر قراءة أو تحليل متغير البيئة FIREBASE_SERVICE_ACCOUNT_JSON (تأكد من صحة صيغة JSON ومفتاح private_key).',
+      };
+      logAdminSdkDiagnostic('init.service_account_json', err, { diagnosticCode: code });
+      // Safe placeholder initialization without credentials so module loads cleanly without leaking or hanging
+      return initializeApp({ projectId: FIREBASE_PROJECT_ID });
     }
   }
+
+  if (process.env.VERCEL) {
+    adminSdkDiagnostic = {
+      code: 'FIREBASE_SERVICE_ACCOUNT_JSON_MISSING',
+      safeReason: 'FIREBASE_SERVICE_ACCOUNT_JSON is not set in Vercel environment variables.',
+      message:
+        'متغير البيئة FIREBASE_SERVICE_ACCOUNT_JSON غير مُعد على خادم Vercel. أضف محتوى مفتاح حساب الخدمة JSON في إعدادات Environment Variables.',
+    };
+    logAdminSdkDiagnostic('init.missing_env', new Error(adminSdkDiagnostic.safeReason), {
+      diagnosticCode: adminSdkDiagnostic.code,
+    });
+    return initializeApp({ projectId: FIREBASE_PROJECT_ID });
+  }
+
   return initializeApp({
     credential: applicationDefault(),
     projectId: FIREBASE_PROJECT_ID,
@@ -794,21 +983,68 @@ async function verifyPasswordViaIdentityToolkit(
   };
 }
 
-function handleAdminSdkError(err: unknown): { status: number; code: string; message: string } {
-  if (adminSdkInitError) {
+function handleAdminSdkError(
+  err: unknown,
+  stage = 'admin_sdk'
+): { status: number; code: string; message: string } {
+  if (adminSdkDiagnostic) {
+    logAdminSdkDiagnostic(stage, err ?? new Error(adminSdkDiagnostic.safeReason), {
+      diagnosticCode: adminSdkDiagnostic.code,
+      parsedProjectIdMatch: parsedServiceAccountProjectMatch,
+    });
+    return {
+      status: 503,
+      code: adminSdkDiagnostic.code,
+      message: adminSdkDiagnostic.message,
+    };
+  }
+
+  logAdminSdkDiagnostic(stage, err, {
+    parsedProjectIdMatch: parsedServiceAccountProjectMatch,
+  });
+
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+
+  if (
+    msg.includes('ERR_OSSL') ||
+    msg.includes('DECODER routines') ||
+    msg.includes('PEM routines') ||
+    msg.includes('Invalid PEM')
+  ) {
     return {
       status: 503,
       code: 'FIREBASE_SERVICE_ACCOUNT_JSON_INVALID',
       message:
-        'تعذر تهيئة Firebase Admin SDK: تأكد من صحة محتوى متغير البيئة FIREBASE_SERVICE_ACCOUNT_JSON بصيغة JSON صالحة على الخادم.',
+        'مفتاح private_key داخل FIREBASE_SERVICE_ACCOUNT_JSON غير صالح. تأكد من الحفاظ على تنسيق \\n وعدم اقتصاص المفتاح.',
     };
   }
-  const msg = err instanceof Error ? err.message : String(err || '');
-  const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+  if (code === '5' || code === 'not-found' || msg.includes('5 NOT_FOUND') || msg.includes('Database') && msg.includes('does not exist')) {
+    return {
+      status: 503,
+      code: 'FIRESTORE_DATABASE_NOT_FOUND',
+      message: `تعذر العثور على قاعدة بيانات Firestore (${FIRESTORE_DATABASE_ID}) في المشروع (${FIREBASE_PROJECT_ID}).`,
+    };
+  }
+  if (
+    code === '16' ||
+    code === 'unauthenticated' ||
+    msg.includes('16 UNAUTHENTICATED') ||
+    msg.includes('invalid_grant')
+  ) {
+    return {
+      status: 503,
+      code: 'ADMIN_SDK_AUTH_FAILED',
+      message:
+        'فشلت مصادقة Firebase Admin SDK باستخدام مفتاح حساب الخدمة الحالي (قد يكون المفتاح مُلغى أو غير مطابق للمشروع).',
+    };
+  }
   if (
     msg.includes('PERMISSION_DENIED') ||
     msg.includes('7 PERMISSION_DENIED') ||
     msg.includes('Could not load the default credentials') ||
+    msg.includes('metadata.google.internal') ||
+    code === '7' ||
     code.includes('insufficient-permission')
   ) {
     return {
@@ -842,7 +1078,7 @@ function handleAdminSdkError(err: unknown): { status: number; code: string; mess
   return {
     status: 500,
     code: 'ADMIN_ACCOUNT_OP_FAILED',
-    message: msg || 'تعذر إتمام عملية إدارة الحساب.',
+    message: 'تعذر إتمام عملية التحقق أو إدارة الحساب عبر الخادم حالياً.',
   };
 }
 
@@ -972,6 +1208,20 @@ export function createApiApp(): express.Express {
   // ------------------------------------------------------------------
   app.get('/api/secret-admin-setup/status', async (_req, res) => {
     try {
+      if (adminSdkDiagnostic) {
+        const mapped = handleAdminSdkError(
+          new Error(adminSdkDiagnostic.safeReason),
+          'secret_admin_setup.status.preflight'
+        );
+        res.status(mapped.status).json({
+          initialized: false,
+          setupEnabled: false,
+          code: mapped.code,
+          message: mapped.message,
+        });
+        return;
+      }
+
       const secretConfigured = Boolean((process.env.ADMIN_SETUP_SECRET || '').trim());
       const initialized = await checkFirstAdminInitialized();
       res.json({
@@ -980,7 +1230,7 @@ export function createApiApp(): express.Express {
         secretConfigured,
       });
     } catch (err) {
-      const mapped = handleAdminSdkError(err);
+      const mapped = handleAdminSdkError(err, 'secret_admin_setup.status.firestore_read');
       res.status(mapped.status).json({
         initialized: false,
         setupEnabled: false,
@@ -999,6 +1249,15 @@ export function createApiApp(): express.Express {
     const bootstrapRef = adminDb.collection('systemState').doc('adminBootstrap');
 
     try {
+      if (adminSdkDiagnostic) {
+        const mapped = handleAdminSdkError(
+          new Error(adminSdkDiagnostic.safeReason),
+          'secret_admin_setup.post.preflight'
+        );
+        res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
+        return;
+      }
+
       assertSameOrigin(req);
 
       const rateCheck = checkRateLimit('secret_setup', ip, email || 'bootstrap');
@@ -1204,7 +1463,7 @@ export function createApiApp(): express.Express {
         });
         return;
       }
-      const mapped = handleAdminSdkError(err);
+      const mapped = handleAdminSdkError(err, 'secret_admin_setup.post.error');
       res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
     }
   });
@@ -3443,8 +3702,9 @@ export function createApiApp(): express.Express {
 export async function startServer(): Promise<void> {
   const app = createApiApp();
 
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
+  if (process.env.NODE_ENV !== 'production' && !process.env.VERCEL) {
+    const vitePkgName = ['vi', 'te'].join('');
+    const { createServer: createViteServer } = (await import(vitePkgName)) as typeof import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

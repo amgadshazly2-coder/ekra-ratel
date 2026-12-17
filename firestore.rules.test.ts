@@ -403,8 +403,11 @@ export function runStaticAndUnitSecurityChecks(): void {
       apiIndexText.includes('createApiApp') &&
       serverText.includes('FIREBASE_SERVICE_ACCOUNT_JSON') &&
       serverText.includes('parseServiceAccountJson') &&
+      serverText.includes('FIREBASE_PROJECT_ID_MISMATCH') &&
+      serverText.includes('redactSecretsForLog') &&
+      serverText.includes('adminSdkDiagnostic') &&
       !serverText.includes('GOOGLE_APPLICATION_CREDENTIALS'),
-    'vercel.json, api/index.ts, and server.ts must initialize Firebase Admin SDK from FIREBASE_SERVICE_ACCOUNT_JSON without GOOGLE_APPLICATION_CREDENTIALS'
+    'vercel.json, api/index.ts, and server.ts must initialize Firebase Admin SDK from FIREBASE_SERVICE_ACCOUNT_JSON with project_id verification and redacted logs'
   );
 
   // 9. Firestore Rules /usernames & /accountInvitations protection

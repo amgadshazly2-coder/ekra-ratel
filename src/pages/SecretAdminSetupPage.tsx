@@ -45,14 +45,22 @@ export const SecretAdminSetupPage: React.FC = () => {
       setStatusError('');
       try {
         const res = await fetch('/api/secret-admin-setup/status');
-        const data = (await res.json().catch(() => ({}))) as BootstrapStatusResponse;
+        const rawText = await res.text();
+        let data: BootstrapStatusResponse = { initialized: false, setupEnabled: false };
+        try {
+          if (rawText) {
+            data = JSON.parse(rawText) as BootstrapStatusResponse;
+          }
+        } catch {
+          // Non-JSON response from gateway/server
+        }
         if (!active) return;
 
         if (!res.ok) {
-          setStatusError(
+          const baseMessage =
             data.message ||
-              'تعذر التحقق من حالة التأسيس على الخادم حالياً. تأكد من صلاحيات Firebase Admin SDK.'
-          );
+            `تعذر التحقق من حالة التأسيس على الخادم حالياً (رمز الاستجابة ${res.status}). تأكد من إعدادات وصلاحيات Firebase Admin SDK على الخادم.`;
+          setStatusError(data.code ? `${baseMessage} [${data.code}]` : baseMessage);
           setChecking(false);
           return;
         }
