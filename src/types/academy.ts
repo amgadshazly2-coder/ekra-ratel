@@ -1,0 +1,371 @@
+export type PageRoute =
+  | 'home'
+  | 'about'
+  | 'courses'
+  | 'course-detail'
+  | 'student-auth'
+  | 'teacher-auth'
+  | 'student-dashboard'
+  | 'teacher-dashboard'
+  | 'admin-dashboard'
+  | 'quran'
+  | 'contact';
+
+export type CourseId = 'noor-albayan' | 'tuhfat-alatfal' | 'tajweed-correction';
+
+export type UserRole = 'student' | 'teacher' | 'admin';
+
+export type AccountStatus = 'pending' | 'approved' | 'suspended';
+
+export interface Course {
+  id: CourseId;
+  title: string;
+  subtitle: string;
+  category: 'foundation' | 'tajweed-text' | 'recitation';
+  categoryLabel: string;
+  priceEgp: number;
+  billingLabel: string;
+  billingType: 'per_10_lessons' | 'monthly';
+  totalLessons: number;
+  lessonsCountText: string;
+  lessonDurationMinutes: number;
+  active?: boolean;
+  targetAudience: string;
+  image: string;
+  summary: string;
+  prerequisites: string;
+  outcomes: string[];
+  syllabus: {
+    moduleNumber: string;
+    title: string;
+    topics: string;
+  }[];
+}
+
+export interface JourneyStep {
+  stepNumber: string;
+  title: string;
+  actorAction: string;
+  systemOutcome: string;
+  durationHint: string;
+}
+
+export interface RoleJourney {
+  role: UserRole;
+  roleTitle: string;
+  summary: string;
+  steps: JourneyStep[];
+}
+
+export interface UserProfileRecord {
+  uid: string;
+  displayName: string;
+  role: 'student' | 'teacher';
+  accountStatus: AccountStatus;
+  isDemo?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface UserPrivateInfoRecord {
+  uid: string;
+  email: string;
+  phone: string;
+  ageGroup?: string;
+  learningLevel?: string;
+}
+
+export type EnrollmentStatus = 'pending_review' | 'approved_assigned' | 'rejected' | 'completed';
+
+export type PaymentStatus = 'unpaid' | 'paid_manual';
+
+export interface StudentEnrollment {
+  id: string;
+  studentId: string;
+  studentName: string;
+  studentEmail: string;
+  studentPhone: string;
+  ageGroup: string;
+  courseId: CourseId;
+  currentLevel: string;
+  preferredSchedule: string;
+  notes: string;
+  status: EnrollmentStatus;
+  assignedTeacherId?: string;
+  assignedTeacherName?: string;
+  totalLessonsAllocated: number;
+  lessonsCompleted: number;
+  remainingLessons: number;
+  paymentStatus: PaymentStatus;
+  firstLessonDate?: string;
+  firstLessonTime?: string;
+  isDemo?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type TeacherApplicationStatus =
+  | 'pending_interview'
+  | 'interview_scheduled'
+  | 'approved'
+  | 'rejected';
+
+export interface TeacherApplication {
+  id: string;
+  uid: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  qualifications: string;
+  experienceSummary: string;
+  specialties: CourseId[];
+  weeklyHours: string;
+  recitationNote: string;
+  availabilityWindows: string[];
+  status: TeacherApplicationStatus;
+  interviewDate?: string;
+  isDemo?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type LessonType = 'one_to_one' | 'group';
+export type LessonStatus = 'scheduled' | 'in_progress' | 'completed' | 'cancelled';
+export type AttendanceStatus = 'pending' | 'present' | 'absent';
+
+export interface LessonSession {
+  id: string;
+  enrollmentId: string;
+  studentId: string;
+  studentIds?: string[];
+  studentName: string;
+  teacherId: string;
+  teacherName: string;
+  courseId: CourseId;
+  lessonType?: LessonType;
+  agoraChannel?: string;
+  lessonTitle: string;
+  lessonNumber: number;
+  dateLabel: string;
+  timeLabel: string;
+  meetingUrl?: string;
+  status: LessonStatus;
+  attendanceStatus: AttendanceStatus;
+  startedAt?: string;
+  endedAt?: string;
+  durationMinutes?: number;
+  tajweedNote?: string;
+  nextAssignment?: string;
+  evaluationScore?: string;
+  isDemo?: boolean;
+  createdAt: string;
+}
+
+export interface LessonParticipant {
+  uid: string;
+  displayName: string;
+  role: 'student' | 'teacher' | 'admin';
+  state: 'waiting' | 'in_room' | 'left';
+  audioEnabled: boolean;
+  videoEnabled: boolean;
+  screenSharing: boolean;
+  joinedAt?: string;
+  updatedAt?: string;
+}
+
+export interface LessonAttendanceRecord {
+  lessonId: string;
+  studentId: string;
+  studentName: string;
+  enrollmentId?: string;
+  status: 'waiting' | 'joined' | 'present' | 'absent';
+  durationMinutes: number;
+  teacherNote?: string;
+  recordedByUid: string;
+  joinedAt?: string;
+  leftAt?: string;
+  updatedAt?: string;
+}
+
+export interface AgoraMonthlyUsage {
+  monthKey: string;
+  usedMinutes: number;
+  monthlyLimitMinutes: number;
+  totalSessionsCount: number;
+  alertThresholdPercent: number;
+  hardStopEnabled: boolean;
+  updatedAt?: string;
+}
+
+export interface AgoraTokenResponse {
+  token: string;
+  appId: string;
+  channelName: string;
+  rtcAccount: string;
+  lessonType: LessonType;
+  roleInLesson: 'teacher' | 'student' | 'admin';
+  expiresAt: string;
+  usage: {
+    monthKey: string;
+    usedMinutes: number;
+    monthlyLimitMinutes: number;
+    freeTierCap: number;
+    remainingMinutes: number;
+    alertThresholdPercent: number;
+    hardStopEnabled: boolean;
+    usagePercent: number;
+    sessionsCount: number;
+  };
+}
+
+export type ManualPaymentMethod = 'cash' | 'bank_transfer' | 'vodafone_cash' | 'instapay';
+
+export interface ManualPayment {
+  id: string;
+  enrollmentId: string;
+  studentId: string;
+  studentName: string;
+  courseId: CourseId;
+  amountEgp: number;
+  paymentMethod: ManualPaymentMethod;
+  referenceNote?: string;
+  recordedByUid: string;
+  recordedByEmail: string;
+  createdAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorUid: string;
+  actorEmail: string;
+  actionType: string;
+  targetCollection: string;
+  targetId: string;
+  summary: string;
+  createdAt: string;
+}
+
+export interface ContactInquiry {
+  id: string;
+  senderUid: string;
+  name: string;
+  contactInfo: string;
+  topic: string;
+  message: string;
+  createdAt: string;
+  replied: boolean;
+}
+
+export interface FaqItem {
+  id: string;
+  question: string;
+  answer: string;
+  category: string;
+}
+
+export type MemorizationStatus = 'not_started' | 'in_progress' | 'memorized';
+
+export interface SurahProgress {
+  status: MemorizationStatus;
+  repetitions: number;
+  memorizedAyahs?: number[];
+  revisionAyahs?: number[];
+  lastPracticed?: string;
+}
+
+export interface FullQuranVerse {
+  number: number;
+  numberInSurah: number;
+  text: string;
+  juz: number;
+  page: number;
+  hizbQuarter: number;
+  sajda: boolean | { id?: number; recommended?: boolean; obligatory?: boolean };
+}
+
+export interface FullQuranSurah {
+  number: number;
+  name: string;
+  englishName: string;
+  revelationType: 'مكية' | 'مدنية';
+  ayahCount: number;
+  ayahs: FullQuranVerse[];
+}
+
+export interface FullQuranDataset {
+  edition: string;
+  surahCount: number;
+  ayahCount: number;
+  surahs: FullQuranSurah[];
+}
+
+export type QuranLoopMode = 'single' | 'range' | 'surah';
+
+export interface QuranUserState {
+  lastSurah: number;
+  lastAyah: number;
+  lastPage: number;
+  lastJuz: number;
+  reciterId: string;
+  repeatCount: number;
+  pauseSeconds: number;
+  loopMode: QuranLoopMode;
+  rangeStart: number;
+  rangeEnd: number;
+  targetVersesPerDay: number;
+  completedToday: number;
+  lastGoalDate: string;
+  streakDays: number;
+  activeDates: string[];
+  updatedAt?: string;
+}
+
+export interface QuranBookmark {
+  id: string;
+  surahNumber: number;
+  ayahNumberInSurah: number;
+  page: number;
+  juz: number;
+  label: string;
+  createdAt: string;
+}
+
+export type QuranRevisionQuality = 'excellent' | 'good' | 'needs_review';
+
+export interface QuranRevisionEntry {
+  id: string;
+  surahNumber: number;
+  fromAyah: number;
+  toAyah: number;
+  quality: QuranRevisionQuality;
+  notes?: string;
+  reviewedAt: string;
+}
+
+export interface Ayah {
+  number: number;
+  text: string;
+  tajweedHints?: {
+    rule: string;
+    detail: string;
+  }[];
+}
+
+export interface Surah {
+  number: number;
+  name: string;
+  revelationType: 'مكية' | 'مدنية';
+  ayahCount: number;
+  summary: string;
+  ayahs: Ayah[];
+}
+
+export interface AuthSession {
+  uid: string;
+  role: UserRole;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  accountStatus: AccountStatus;
+  isDemo?: boolean;
+}

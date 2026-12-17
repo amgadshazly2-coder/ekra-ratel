@@ -1,0 +1,196 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Amiri", Georgia, serif;
+  --font-quran: "Amiri Quran", "Amiri", Georgia, serif;
+  --font-sans: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
+  --color-ivory: #FAF7F0;
+  --color-beige: #F3EDE0;
+  --color-parchment: #FFFDF9;
+  --color-sand: #E2D9C5;
+  --color-emerald-deep: #0D4A38;
+  --color-emerald-dark: #083628;
+  --color-gold-muted: #B88E44;
+  --color-gold-soft: #D4B475;
+  --color-ink: #18201C;
+  --color-ink-muted: #4B5851;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: #FAF7F0;
+    color: #18201C;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .font-quran {
+    font-family: var(--font-quran);
+    font-feature-settings: "liga" 1, "calt" 1;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes gentleRotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cinematicDrift {
+  0% {
+    transform: scale(1.03) translate3d(-0.7%, -0.35%, 0);
+  }
+  100% {
+    transform: scale(1.07) translate3d(0.7%, 0.45%, 0);
+  }
+}
+
+@keyframes lanternFlicker {
+  0%, 100% {
+    opacity: 0.56;
+    transform: scale(0.97);
+  }
+  30% {
+    opacity: 0.88;
+    transform: scale(1.04);
+  }
+  58% {
+    opacity: 0.64;
+    transform: scale(0.99);
+  }
+  80% {
+    opacity: 0.94;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes goldMoteFloat {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.75);
+  }
+  20% {
+    opacity: 0.85;
+  }
+  80% {
+    opacity: 0.7;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--mote-dx, 14px), -54px, 0) scale(1.1);
+  }
+}
+
+@keyframes sunBeamBreathe {
+  0%, 100% {
+    opacity: 0.28;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    opacity: 0.52;
+    transform: translate3d(1%, 0.5%, 0) scale(1.03);
+  }
+}
+
+@keyframes floorShimmer {
+  0% {
+    opacity: 0.16;
+    transform: translate3d(-3%, 0, 0);
+  }
+  100% {
+    opacity: 0.36;
+    transform: translate3d(3%, 0, 0);
+  }
+}
+
+.gold-gradient-text {
+  background: linear-gradient(180deg, #FDF1C8 0%, #E7C374 48%, #B98735 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.animate-fade-up {
+  animation: fadeInUp 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-fade-up-delay-1 {
+  animation: fadeInUp 0.55s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
+}
+
+.animate-fade-up-delay-2 {
+  animation: fadeInUp 0.55s cubic-bezier(0.16, 1, 0.3, 1) 0.16s both;
+}
+
+.animate-gentle-spin {
+  animation: gentleRotate 90s linear infinite;
+}
+
+.animate-cinematic-drift {
+  animation: cinematicDrift 34s ease-in-out alternate infinite;
+  will-change: transform;
+}
+
+.animate-lantern-flicker {
+  animation: lanternFlicker 5.6s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+.animate-sun-beam {
+  animation: sunBeamBreathe 11s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+.animate-floor-shimmer {
+  animation: floorShimmer 14s ease-in-out alternate infinite;
+  will-change: opacity, transform;
+}
+
+.animate-gold-mote {
+  animation: goldMoteFloat var(--mote-dur, 14s) ease-in-out var(--mote-delay, 0s) infinite;
+  will-change: opacity, transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-up,
+  .animate-fade-up-delay-1,
+  .animate-fade-up-delay-2,
+  .animate-gentle-spin,
+  .animate-cinematic-drift,
+  .animate-lantern-flicker,
+  .animate-sun-beam,
+  .animate-floor-shimmer,
+  .animate-gold-mote {
+    animation: none !important;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}

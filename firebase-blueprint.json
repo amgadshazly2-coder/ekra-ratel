@@ -1,0 +1,443 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Core user profile and RBAC state for students and teachers (admins are tracked separately in /admins).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["student", "teacher"] },
+        "accountStatus": { "type": "string", "enum": ["pending", "approved", "suspended"] },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "accountStatus", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document for user contact details and learning level.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 150 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "ageGroup": { "type": "string", "maxLength": 60 },
+        "learningLevel": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "phone", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Server/Admin-only marker document granting administrator authorization.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 150 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "CourseCatalogItem": {
+      "title": "CourseCatalogItem",
+      "description": "Academy course definition and pricing rule.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "priceEgp": { "type": "number" },
+        "billingType": { "type": "string", "enum": ["per_10_lessons", "monthly"] },
+        "totalLessons": { "type": "number" },
+        "lessonDurationMinutes": { "type": "number" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "priceEgp", "billingType", "totalLessons", "lessonDurationMinutes", "active", "updatedAt"]
+    },
+    "EnrollmentRequest": {
+      "title": "EnrollmentRequest",
+      "description": "Student course enrollment request, remaining lesson quota, and manual payment status.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "studentEmail": { "type": "string", "format": "email", "maxLength": 150 },
+        "studentPhone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "ageGroup": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "courseId": { "type": "string", "enum": ["noor-albayan", "tuhfat-alatfal", "tajweed-correction"] },
+        "currentLevel": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "preferredSchedule": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending_review", "approved_assigned", "rejected", "completed"] },
+        "assignedTeacherId": { "type": "string", "maxLength": 128 },
+        "assignedTeacherName": { "type": "string", "maxLength": 100 },
+        "totalLessonsAllocated": { "type": "number" },
+        "lessonsCompleted": { "type": "number" },
+        "remainingLessons": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "paid_manual"] },
+        "firstLessonDate": { "type": "string", "maxLength": 80 },
+        "firstLessonTime": { "type": "string", "maxLength": 80 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "studentId",
+        "studentName",
+        "studentEmail",
+        "studentPhone",
+        "ageGroup",
+        "courseId",
+        "currentLevel",
+        "preferredSchedule",
+        "status",
+        "totalLessonsAllocated",
+        "lessonsCompleted",
+        "remainingLessons",
+        "paymentStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeacherApplication": {
+      "title": "TeacherApplication",
+      "description": "Teacher onboarding application, qualifications, specialties, and availability.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 150 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 30 },
+        "qualifications": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "experienceSummary": { "type": "string", "minLength": 5, "maxLength": 800 },
+        "specialties": { "type": "array", "maxLength": 3 },
+        "weeklyHours": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "availabilityWindows": { "type": "array", "maxLength": 6 },
+        "recitationNote": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending_interview", "interview_scheduled", "approved", "rejected"] },
+        "interviewDate": { "type": "string", "maxLength": 80 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "fullName",
+        "email",
+        "phone",
+        "qualifications",
+        "experienceSummary",
+        "specialties",
+        "weeklyHours",
+        "availabilityWindows",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LessonSession": {
+      "title": "LessonSession",
+      "description": "Scheduled 1-on-1 or group Agora video lesson with channel identity, timestamps, duration, attendance, and notes.",
+      "type": "object",
+      "properties": {
+        "enrollmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentIds": { "type": "array", "maxLength": 12 },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "teacherId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "courseId": { "type": "string", "enum": ["noor-albayan", "tuhfat-alatfal", "tajweed-correction"] },
+        "lessonType": { "type": "string", "enum": ["one_to_one", "group"] },
+        "agoraChannel": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lessonTitle": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "lessonNumber": { "type": "number" },
+        "dateLabel": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "timeLabel": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "meetingUrl": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["scheduled", "in_progress", "completed", "cancelled"] },
+        "attendanceStatus": { "type": "string", "enum": ["pending", "present", "absent"] },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "endedAt": { "type": "string", "format": "date-time" },
+        "durationMinutes": { "type": "number" },
+        "tajweedNote": { "type": "string", "maxLength": 800 },
+        "nextAssignment": { "type": "string", "maxLength": 400 },
+        "evaluationScore": { "type": "string", "maxLength": 60 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "enrollmentId",
+        "studentId",
+        "studentName",
+        "teacherId",
+        "teacherName",
+        "courseId",
+        "lessonTitle",
+        "lessonNumber",
+        "dateLabel",
+        "timeLabel",
+        "status",
+        "attendanceStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LessonParticipant": {
+      "title": "LessonParticipant",
+      "description": "Real-time waiting room and live Agora classroom participant state.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["student", "teacher", "admin"] },
+        "state": { "type": "string", "enum": ["waiting", "in_room", "left"] },
+        "audioEnabled": { "type": "boolean" },
+        "videoEnabled": { "type": "boolean" },
+        "screenSharing": { "type": "boolean" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "state", "audioEnabled", "videoEnabled", "screenSharing", "joinedAt", "updatedAt"]
+    },
+    "LessonAttendanceRecord": {
+      "title": "LessonAttendanceRecord",
+      "description": "Per-student attendance and participation timestamps for 1-on-1 and group lessons.",
+      "type": "object",
+      "properties": {
+        "lessonId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "enrollmentId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["waiting", "joined", "present", "absent"] },
+        "durationMinutes": { "type": "number" },
+        "teacherNote": { "type": "string", "maxLength": 500 },
+        "recordedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "leftAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lessonId", "studentId", "studentName", "status", "durationMinutes", "recordedByUid", "updatedAt"]
+    },
+    "AgoraMonthlyUsage": {
+      "title": "AgoraMonthlyUsage",
+      "description": "Monthly Agora RTC participant-minute metering and free-tier quota guard.",
+      "type": "object",
+      "properties": {
+        "monthKey": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
+        "usedMinutes": { "type": "number" },
+        "monthlyLimitMinutes": { "type": "number" },
+        "totalSessionsCount": { "type": "number" },
+        "alertThresholdPercent": { "type": "number" },
+        "hardStopEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["monthKey", "usedMinutes", "monthlyLimitMinutes", "totalSessionsCount", "alertThresholdPercent", "hardStopEnabled", "updatedAt"]
+    },
+    "ManualPayment": {
+      "title": "ManualPayment",
+      "description": "Manual payment ledger recorded by academy administrators (no payment gateway).",
+      "type": "object",
+      "properties": {
+        "enrollmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "courseId": { "type": "string", "enum": ["noor-albayan", "tuhfat-alatfal", "tajweed-correction"] },
+        "amountEgp": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "bank_transfer", "vodafone_cash", "instapay"] },
+        "referenceNote": { "type": "string", "maxLength": 200 },
+        "recordedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recordedByEmail": { "type": "string", "format": "email", "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "enrollmentId",
+        "studentId",
+        "studentName",
+        "courseId",
+        "amountEgp",
+        "paymentMethod",
+        "recordedByUid",
+        "recordedByEmail",
+        "createdAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable audit log for sensitive administrative operations.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "format": "email", "maxLength": 150 },
+        "actionType": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetCollection": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actionType", "targetCollection", "targetId", "summary", "createdAt"]
+    },
+    "ContactInquiry": {
+      "title": "ContactInquiry",
+      "description": "Academy contact message submitted by authenticated users.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "contactInfo": { "type": "string", "minLength": 3, "maxLength": 150 },
+        "topic": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "message": { "type": "string", "minLength": 5, "maxLength": 1000 },
+        "replied": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "name", "contactInfo", "topic", "message", "replied", "createdAt"]
+    },
+    "QuranSurahProgress": {
+      "title": "QuranSurahProgress",
+      "description": "Student memorization and repetition tracking per Surah including memorized and revision verse numbers.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "surahNumber": { "type": "number" },
+        "status": { "type": "string", "enum": ["not_started", "in_progress", "memorized"] },
+        "repetitions": { "type": "number" },
+        "memorizedAyahs": { "type": "array", "maxLength": 286 },
+        "revisionAyahs": { "type": "array", "maxLength": 286 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "surahNumber", "status", "repetitions", "updatedAt"]
+    },
+    "QuranUserState": {
+      "title": "QuranUserState",
+      "description": "User last reading position, repetition audio preferences, daily memorization goal, and active reading dates.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastSurah": { "type": "number" },
+        "lastAyah": { "type": "number" },
+        "lastPage": { "type": "number" },
+        "lastJuz": { "type": "number" },
+        "reciterId": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "repeatCount": { "type": "number" },
+        "pauseSeconds": { "type": "number" },
+        "loopMode": { "type": "string", "enum": ["single", "range", "surah"] },
+        "rangeStart": { "type": "number" },
+        "rangeEnd": { "type": "number" },
+        "targetVersesPerDay": { "type": "number" },
+        "completedToday": { "type": "number" },
+        "lastGoalDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "streakDays": { "type": "number" },
+        "activeDates": { "type": "array", "maxLength": 60 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "lastSurah", "lastAyah", "lastPage", "lastJuz",
+        "reciterId", "repeatCount", "pauseSeconds", "loopMode",
+        "rangeStart", "rangeEnd", "targetVersesPerDay", "completedToday",
+        "lastGoalDate", "streakDays", "activeDates", "updatedAt"
+      ]
+    },
+    "QuranBookmark": {
+      "title": "QuranBookmark",
+      "description": "Private verse bookmark created by the user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "surahNumber": { "type": "number" },
+        "ayahNumberInSurah": { "type": "number" },
+        "page": { "type": "number" },
+        "juz": { "type": "number" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "surahNumber", "ayahNumberInSurah", "page", "juz", "label", "createdAt"]
+    },
+    "QuranRevisionEntry": {
+      "title": "QuranRevisionEntry",
+      "description": "Private user Quran revision log entry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "surahNumber": { "type": "number" },
+        "fromAyah": { "type": "number" },
+        "toAyah": { "type": "number" },
+        "quality": { "type": "string", "enum": ["excellent", "good", "needs_review"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "reviewedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "surahNumber", "fromAyah", "toAyah", "quality", "reviewedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Core RBAC user profiles (student/teacher)."
+    },
+    "/users/{userId}/private/{infoId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII subcollection for user phone, email, and learning level."
+    },
+    "/users/{userId}/quranProgress/{surahId}": {
+      "schema": { "$ref": "#/entities/QuranSurahProgress" },
+      "description": "Per-user Quran memorization progress."
+    },
+    "/users/{userId}/quranState/{stateId}": {
+      "schema": { "$ref": "#/entities/QuranUserState" },
+      "description": "Per-user Quran last reading position, repetition preferences, and daily goals."
+    },
+    "/users/{userId}/quranBookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/QuranBookmark" },
+      "description": "Per-user saved Quran bookmarks."
+    },
+    "/users/{userId}/quranRevisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/QuranRevisionEntry" },
+      "description": "Per-user Quran revision history."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Admin authorization registry."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/CourseCatalogItem" },
+      "description": "Publicly readable course catalog managed by admins."
+    },
+    "/enrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/EnrollmentRequest" },
+      "description": "Student enrollment requests and lesson quotas."
+    },
+    "/teacherApplications/{teacherId}": {
+      "schema": { "$ref": "#/entities/TeacherApplication" },
+      "description": "Teacher onboarding applications and availability."
+    },
+    "/lessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/LessonSession" },
+      "description": "Scheduled 1-on-1 and group Agora video lessons, timestamps, attendance, and teacher feedback."
+    },
+    "/lessons/{lessonId}/participants/{participantUid}": {
+      "schema": { "$ref": "#/entities/LessonParticipant" },
+      "description": "Waiting room and live Agora classroom participant presence."
+    },
+    "/lessons/{lessonId}/attendance/{studentUid}": {
+      "schema": { "$ref": "#/entities/LessonAttendanceRecord" },
+      "description": "Per-student attendance and session duration log."
+    },
+    "/agoraUsage/{monthKey}": {
+      "schema": { "$ref": "#/entities/AgoraMonthlyUsage" },
+      "description": "Monthly Agora RTC free-tier minute usage ledger and configurable cap."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/ManualPayment" },
+      "description": "Manual payment records logged by administrators."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable administrative audit logs."
+    },
+    "/inquiries/{inquiryId}": {
+      "schema": { "$ref": "#/entities/ContactInquiry" },
+      "description": "Contact inquiries submitted to academy administration."
+    }
+  }
+}

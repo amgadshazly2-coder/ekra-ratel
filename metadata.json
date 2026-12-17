@@ -1,0 +1,6 @@
+{
+  "name": "اقرأ ورتّل — أكاديمية تعليم القرآن الكريم",
+  "description": "أكاديمية متخصصة في تعليم القرآن الكريم وأحكام التجويد ونور البيان وتحفة الأطفال عبر حلقات تفاعلية متقنة.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
