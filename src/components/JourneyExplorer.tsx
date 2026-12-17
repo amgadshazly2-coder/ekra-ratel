@@ -11,8 +11,8 @@ export const JourneyExplorer: React.FC = () => {
   const currentJourney = ROLE_JOURNEYS.find((j) => j.role === activeRole) ?? ROLE_JOURNEYS[0];
 
   const handleAction = () => {
-    if (activeRole === 'student') navigate('student-auth');
-    else if (activeRole === 'teacher') navigate('teacher-auth');
+    if (activeRole === 'student') navigate('register');
+    else if (activeRole === 'teacher') navigate('auth');
     else navigate('admin-dashboard');
   };
 
@@ -20,7 +20,7 @@ export const JourneyExplorer: React.FC = () => {
     activeRole === 'student'
       ? 'ابدأ رحلة الطالب وسجّل الآن'
       : activeRole === 'teacher'
-      ? 'قدّم طلب الانضمام كمعلم'
+      ? 'دخول المعلمين المعتمدين'
       : 'استعرض لوحة الإدارة والتنسيق';
 
   return (

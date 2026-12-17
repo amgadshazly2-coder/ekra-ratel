@@ -57,13 +57,13 @@ export const Footer: React.FC = () => {
             <h3 className="font-sans text-sm font-semibold text-[#D4B475]">البوابات ولوحات المتابعة</h3>
             <ul className="space-y-2.5 text-sm text-[#FAF7F0]/85">
               <li>
-                <button type="button" onClick={() => navigate('student-auth')} className="hover:text-[#D4B475] cursor-pointer">
-                  تسجيل ودخول الطالب
+                <button type="button" onClick={() => navigate('auth')} className="hover:text-[#D4B475] cursor-pointer">
+                  تسجيل الدخول الموحد
                 </button>
               </li>
               <li>
-                <button type="button" onClick={() => navigate('teacher-auth')} className="hover:text-[#D4B475] cursor-pointer">
-                  تقديم ودخول المعلم
+                <button type="button" onClick={() => navigate('register')} className="hover:text-[#D4B475] cursor-pointer">
+                  تسجيل طالب جديد
                 </button>
               </li>
               <li>

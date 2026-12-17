@@ -150,14 +150,11 @@ export const HomePage: React.FC = () => {
       const session = await loginWithEmail(loginEmail.trim(), loginPassword);
       routeAfterLogin(session.role);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.includes('operation-not-allowed')) {
-        setLoginError(
-          'تسجيل الدخول بالبريد الإلكتروني غير مفعّل في Firebase Authentication حتى الآن.'
-        );
-      } else {
-        setLoginError('البريد الإلكتروني أو كلمة المرور غير صحيحة أو الحساب غير مفعّل.');
-      }
+      setLoginError(
+        err instanceof Error
+          ? err.message
+          : 'البريد الإلكتروني أو كلمة المرور غير صحيحة أو الحساب غير مفعّل.'
+      );
     } finally {
       setLoginLoading(false);
     }
@@ -168,7 +165,7 @@ export const HomePage: React.FC = () => {
     setLoginInfo('');
     setGoogleLoading(true);
     try {
-      const session = await signInWithGoogle('student');
+      const session = await signInWithGoogle();
       routeAfterLogin(session.role);
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول عبر Google.');
@@ -514,24 +511,17 @@ export const HomePage: React.FC = () => {
 
                     <div className="mt-4 text-center space-y-1.5">
                       <p className="text-xs sm:text-[13px] text-[#56645C]">
-                        ليس لديك حساب؟{' '}
+                        طالب جديد وليس لديك حساب؟{' '}
                         <button
                           type="button"
-                          onClick={() => navigate('student-auth')}
+                          onClick={() => navigate('register')}
                           className="font-bold text-[#B6822A] hover:text-[#8E621A] underline-offset-2 hover:underline cursor-pointer"
                         >
                           سجل الآن
                         </button>
                       </p>
                       <p className="text-[11px] text-[#7A7B72]">
-                        هل أنت معلم قرآن؟{' '}
-                        <button
-                          type="button"
-                          onClick={() => navigate('teacher-auth')}
-                          className="font-semibold text-[#0D4A38] hover:underline cursor-pointer"
-                        >
-                          بوابة تقديم المعلمين
-                        </button>
+                        تسجيل دخول موحد للطلاب والمعلمين والإدارة
                       </p>
                     </div>
                   </div>
@@ -745,10 +735,10 @@ export const HomePage: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => navigate('teacher-auth')}
+                  onClick={() => navigate('courses')}
                   className="inline-flex items-center gap-2 px-5 py-2.5 border border-[#E2D9C5] bg-[#FFFDF9] text-[#18201C] text-sm font-medium rounded-lg hover:bg-[#F3EDE0] transition-colors cursor-pointer"
                 >
-                  <span>انضم كمعلم قرآن كريم</span>
+                  <span>استكشف الدورات المتاحة</span>
                 </button>
               </div>
             </div>
@@ -819,7 +809,7 @@ export const HomePage: React.FC = () => {
             <div className="flex flex-wrap items-center gap-3 shrink-0">
               <button
                 type="button"
-                onClick={() => navigate('student-auth')}
+                onClick={() => navigate('register')}
                 className="px-6 py-3 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 تسجيل طالب جديد

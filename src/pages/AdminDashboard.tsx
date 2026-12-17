@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bell,
   BookOpen,
   CheckCircle2,
   ClipboardList,
@@ -10,11 +11,13 @@ import {
   Receipt,
   ShieldCheck,
   Trash2,
+  UserPlus,
   Users,
   Video,
 } from 'lucide-react';
 import { isCourseAccessCurrentlyValid, useAcademy } from '../context/AcademyContext';
 import { ProtectedRouteGate } from '../components/ProtectedRouteGate';
+import { getFriendlyErrorMessage } from '../lib/firebase';
 import {
   AccountStatus,
   CourseId,
@@ -46,6 +49,9 @@ export const AdminDashboard: React.FC = () => {
     payments,
     auditLogs,
     inquiries,
+    notifications,
+    markNotificationRead,
+    markAllNotificationsRead,
     agoraUsage,
     assignTeacherAndSchedule,
     activateCourseSubscription,
@@ -63,6 +69,7 @@ export const AdminDashboard: React.FC = () => {
     markInquiryReplied,
     openClassroom,
     updateAgoraQuotaConfig,
+    openAdminAccountModal,
   } = useAcademy();
 
   const [tab, setTab] = useState<
@@ -154,34 +161,42 @@ export const AdminDashboard: React.FC = () => {
         ? `${assigningEnr.studentName} + ${extraCount} طلاب`
         : assigningEnr.studentName;
 
-    await assignTeacherAndSchedule(
-      assigningEnr.id,
-      selectedTeacherId,
-      lessonDate,
-      lessonTime,
-      assignLessonType,
-      assignLessonType === 'group' ? extraStudentIds : [],
-      label,
-      {
-        startsAtDate: assignSubStartDate || undefined,
-        expiresAtDate: assignSubExpiresDate || undefined,
-      }
-    );
-    setActionNotice(
-      'تم اعتماد الطالب وإسناد المعلم وتفعيل تصريح الدورة وإنشاء غرفة البث المباشر عبر Agora وتوثيق الإجراء في سجل التدقيق.'
-    );
-    setAssigningEnr(null);
+    try {
+      await assignTeacherAndSchedule(
+        assigningEnr.id,
+        selectedTeacherId,
+        lessonDate,
+        lessonTime,
+        assignLessonType,
+        assignLessonType === 'group' ? extraStudentIds : [],
+        label,
+        {
+          startsAtDate: assignSubStartDate || undefined,
+          expiresAtDate: assignSubExpiresDate || undefined,
+        }
+      );
+      setActionNotice(
+        'تم اعتماد الطالب وإسناد المعلم وتفعيل تصريح الدورة وإنشاء غرفة البث المباشر عبر Agora وتوثيق الإجراء في سجل التدقيق.'
+      );
+      setAssigningEnr(null);
+    } catch (err) {
+      setActionError(getFriendlyErrorMessage(err, 'تعذر اعتماد الطالب وإسناد المعلم.'));
+    }
   };
 
   const handleSaveAgoraQuota = async (e: React.FormEvent) => {
     e.preventDefault();
     setActionError('');
-    await updateAgoraQuotaConfig({
-      monthlyLimitMinutes: Math.min(10000, Math.max(100, Number(quotaLimit) || 9500)),
-      alertThresholdPercent: Math.min(99, Math.max(50, Number(alertPercent) || 80)),
-      hardStopEnabled,
-    });
-    setActionNotice('تم تحديث حد استهلاك دقائق البث المجانية (Agora 10,000 دقيقة) وحفظه في Firestore.');
+    try {
+      await updateAgoraQuotaConfig({
+        monthlyLimitMinutes: Math.min(10000, Math.max(100, Number(quotaLimit) || 9500)),
+        alertThresholdPercent: Math.min(99, Math.max(50, Number(alertPercent) || 80)),
+        hardStopEnabled,
+      });
+      setActionNotice('تم تحديث حد استهلاك دقائق البث المجانية (Agora 10,000 دقيقة) وحفظه في Firestore.');
+    } catch (err) {
+      setActionError(getFriendlyErrorMessage(err, 'تعذر حفظ إعدادات الحد المجاني.'));
+    }
   };
 
   const handleRecordPayment = async (e: React.FormEvent) => {
@@ -192,19 +207,23 @@ export const AdminDashboard: React.FC = () => {
       return;
     }
     setActionError('');
-    await recordManualPayment({
-      enrollmentId: targetId,
-      amountEgp: Number(payAmount) || 250,
-      paymentMethod: payMethod,
-      referenceNote: payRefNote.trim(),
-      startsAtDate: payStartDate || undefined,
-      expiresAtDate: payExpiresDate || null,
-      totalLessons: Number(payTotalLessons) || undefined,
-    });
-    setPayRefNote('');
-    setActionNotice(
-      'تم تسجيل السداد اليدوي وتفعيل صلاحية الدورة للطالب وتحديث تواريخ الاشتراك في سجل التدقيق.'
-    );
+    try {
+      await recordManualPayment({
+        enrollmentId: targetId,
+        amountEgp: Number(payAmount) || 250,
+        paymentMethod: payMethod,
+        referenceNote: payRefNote.trim(),
+        startsAtDate: payStartDate || undefined,
+        expiresAtDate: payExpiresDate || null,
+        totalLessons: Number(payTotalLessons) || undefined,
+      });
+      setPayRefNote('');
+      setActionNotice(
+        'تم تسجيل السداد اليدوي وتفعيل صلاحية الدورة للطالب وتحديث تواريخ الاشتراك في سجل التدقيق.'
+      );
+    } catch (err) {
+      setActionError(getFriendlyErrorMessage(err, 'تعذر تسجيل السداد اليدوي.'));
+    }
   };
 
   return (
@@ -212,7 +231,7 @@ export const AdminDashboard: React.FC = () => {
       <div className="py-8 sm:py-12">
         <div className="max-w-[1280px] mx-auto px-5 sm:px-8 space-y-8">
           <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-6 border-b border-[#E2D9C5]">
-            <div>
+            <div className="space-y-2">
               <div className="flex items-center gap-2 text-xs font-medium text-[#B88E44]">
                 <ShieldCheck className="w-4 h-4" />
                 <span>لوحة الإدارة المحمية (RBAC + Audit Trail)</span>
@@ -220,6 +239,16 @@ export const AdminDashboard: React.FC = () => {
               <h1 className="font-display text-3xl sm:text-4xl font-bold text-[#18201C] mt-1">
                 إدارة القبول والاشتراكات والتقارير
               </h1>
+              <div>
+                <button
+                  type="button"
+                  onClick={openAdminAccountModal}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs sm:text-sm font-semibold rounded-lg hover:bg-[#083628] cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>إدارة وإنشاء الحسابات الرسمية (F8)</span>
+                </button>
+              </div>
             </div>
 
             <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#F3EDE0] border border-[#E2D9C5] rounded-xl">
@@ -282,6 +311,65 @@ export const AdminDashboard: React.FC = () => {
               </p>
             </div>
           </div>
+
+          {notifications.some((n) => !n.read) && (
+            <div className="p-4 bg-[#FFFDF9] border border-[#B88E44] rounded-2xl space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-[#0D4A38]">
+                  <Bell className="w-4 h-4 text-[#B88E44]" />
+                  <span>
+                    إشعارات إدارية جديدة ({notifications.filter((n) => !n.read).length})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void markAllNotificationsRead()}
+                  className="text-xs font-semibold text-[#0D4A38] hover:underline cursor-pointer"
+                >
+                  تحديد الكل كمقروء
+                </button>
+              </div>
+              <div className="divide-y divide-[#E2D9C5]">
+                {notifications
+                  .filter((n) => !n.read)
+                  .slice(0, 5)
+                  .map((notif) => (
+                    <div
+                      key={notif.id}
+                      className="py-2.5 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <p className="font-bold text-[#18201C]">{notif.title}</p>
+                        <p className="text-[#4B5851]">{notif.message}</p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void markNotificationRead(notif.id);
+                            if (notif.relatedCollection === 'teacherApplications') {
+                              setTab('teachers');
+                            } else if (notif.relatedCollection === 'enrollments') {
+                              setTab('enrollments');
+                            }
+                          }}
+                          className="px-3 py-1.5 bg-[#0D4A38] text-[#FAF7F0] rounded-lg font-medium cursor-pointer"
+                        >
+                          مراجعة الطلب
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void markNotificationRead(notif.id)}
+                          className="px-2.5 py-1.5 border border-[#E2D9C5] rounded-lg text-[#4B5851] cursor-pointer"
+                        >
+                          إغفاء
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
 
           {actionNotice && (
             <div className="p-4 bg-[#FAF7F0] border border-[#0D4A38]/40 rounded-xl flex items-center justify-between gap-4 text-sm text-[#0D4A38] font-medium">
@@ -532,18 +620,23 @@ export const AdminDashboard: React.FC = () => {
                                     <button
                                       type="button"
                                       onClick={async () => {
-                                        await activateCourseSubscription({
-                                          enrollmentId: enr.id,
-                                          startsAtDate: getTodayIso(),
-                                          expiresAtDate:
-                                            enr.courseId === 'tajweed-correction'
-                                              ? addDaysIso(30)
-                                              : null,
-                                          amountEgp: course?.priceEgp ?? 250,
-                                          paymentMethod: 'cash',
-                                          referenceNote: 'تفعيل مباشر من الإدارة',
-                                        });
-                                        setActionNotice(`تم تفعيل اشتراك ${enr.studentName} في ${course?.title}.`);
+                                        setActionError('');
+                                        try {
+                                          await activateCourseSubscription({
+                                            enrollmentId: enr.id,
+                                            startsAtDate: getTodayIso(),
+                                            expiresAtDate:
+                                              enr.courseId === 'tajweed-correction'
+                                                ? addDaysIso(30)
+                                                : null,
+                                            amountEgp: course?.priceEgp ?? 250,
+                                            paymentMethod: 'cash',
+                                            referenceNote: 'تفعيل مباشر من الإدارة',
+                                          });
+                                          setActionNotice(`تم تفعيل اشتراك ${enr.studentName} في ${course?.title}.`);
+                                        } catch (err) {
+                                          setActionError(getFriendlyErrorMessage(err, 'تعذر تفعيل الاشتراك.'));
+                                        }
                                       }}
                                       className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#0D4A38] text-[#0D4A38] text-xs font-medium rounded-lg hover:bg-[#EEF5F1] cursor-pointer"
                                     >
@@ -554,12 +647,17 @@ export const AdminDashboard: React.FC = () => {
                                     <button
                                       type="button"
                                       onClick={async () => {
-                                        await suspendCourseSubscription(
-                                          enr.id,
-                                          'suspended',
-                                          'إيقاف مؤقت من الإدارة'
-                                        );
-                                        setActionNotice(`تم إيقاف اشتراك ${enr.studentName} مؤقتاً.`);
+                                        setActionError('');
+                                        try {
+                                          await suspendCourseSubscription(
+                                            enr.id,
+                                            'suspended',
+                                            'إيقاف مؤقت من الإدارة'
+                                          );
+                                          setActionNotice(`تم إيقاف اشتراك ${enr.studentName} مؤقتاً.`);
+                                        } catch (err) {
+                                          setActionError(getFriendlyErrorMessage(err, 'تعذر إيقاف الاشتراك.'));
+                                        }
                                       }}
                                       className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E2D9C5] text-[#8F2D2D] text-xs font-medium rounded-lg hover:bg-[#FAF7F0] cursor-pointer"
                                     >
@@ -570,7 +668,15 @@ export const AdminDashboard: React.FC = () => {
                                   {enr.status === 'pending_review' && (
                                     <button
                                       type="button"
-                                      onClick={() => void rejectEnrollment(enr.id)}
+                                      onClick={async () => {
+                                        setActionError('');
+                                        try {
+                                          await rejectEnrollment(enr.id);
+                                          setActionNotice(`تم رفض طلب ${enr.studentName}.`);
+                                        } catch (err) {
+                                          setActionError(getFriendlyErrorMessage(err, 'تعذر رفض الطلب.'));
+                                        }
+                                      }}
                                       className="px-2.5 py-1.5 border border-[#E2D9C5] text-[#8F2D2D] text-xs font-medium rounded-lg hover:bg-[#FAF7F0] cursor-pointer"
                                     >
                                       رفض
@@ -774,13 +880,19 @@ export const AdminDashboard: React.FC = () => {
                         {t.status === 'pending_interview' && (
                           <button
                             type="button"
-                            onClick={() =>
-                              void updateTeacherApplicationStatus(
-                                t.id,
-                                'interview_scheduled',
-                                'الأربعاء 4:00 مساءً'
-                              )
-                            }
+                            onClick={async () => {
+                              setActionError('');
+                              try {
+                                await updateTeacherApplicationStatus(
+                                  t.id,
+                                  'interview_scheduled',
+                                  'الأربعاء 4:00 مساءً'
+                                );
+                                setActionNotice(`تمت جدولة مقابلة المعلم ${t.fullName}.`);
+                              } catch (err) {
+                                setActionError(getFriendlyErrorMessage(err, 'تعذر تحديث حالة المعلم.'));
+                              }
+                            }}
                             className="px-3 py-2 border border-[#E2D9C5] bg-[#FAF7F0] text-xs font-medium rounded-lg cursor-pointer"
                           >
                             جدولة مقابلة
@@ -789,7 +901,15 @@ export const AdminDashboard: React.FC = () => {
                         {t.status !== 'approved' && (
                           <button
                             type="button"
-                            onClick={() => void updateTeacherApplicationStatus(t.id, 'approved')}
+                            onClick={async () => {
+                              setActionError('');
+                              try {
+                                await updateTeacherApplicationStatus(t.id, 'approved');
+                                setActionNotice(`تم اعتماد المعلم ${t.fullName} وتفعيل حسابه.`);
+                              } catch (err) {
+                                setActionError(getFriendlyErrorMessage(err, 'تعذر اعتماد المعلم.'));
+                              }
+                            }}
                             className="px-4 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
                           >
                             اعتماد المعلم
@@ -798,7 +918,15 @@ export const AdminDashboard: React.FC = () => {
                         {t.status !== 'rejected' && (
                           <button
                             type="button"
-                            onClick={() => void updateTeacherApplicationStatus(t.id, 'rejected')}
+                            onClick={async () => {
+                              setActionError('');
+                              try {
+                                await updateTeacherApplicationStatus(t.id, 'rejected');
+                                setActionNotice(`تم رفض طلب المعلم ${t.fullName}.`);
+                              } catch (err) {
+                                setActionError(getFriendlyErrorMessage(err, 'تعذر رفض الطلب.'));
+                              }
+                            }}
                             className="px-3 py-2 border border-[#E2D9C5] text-[#8F2D2D] text-xs font-medium rounded-lg cursor-pointer"
                           >
                             رفض
@@ -958,10 +1086,24 @@ export const AdminDashboard: React.FC = () => {
             <div className="space-y-6">
               <div className="bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <h2 className="font-display text-2xl font-bold text-[#18201C]">
-                    إدارة حسابات المستخدمين الحقيقيين
-                  </h2>
-                  <div className="inline-flex items-center gap-1 p-1 bg-[#F3EDE0] border border-[#E2D9C5] rounded-xl text-xs">
+                  <div className="space-y-1">
+                    <h2 className="font-display text-2xl font-bold text-[#18201C]">
+                      إدارة حسابات المستخدمين الحقيقيين
+                    </h2>
+                    <p className="text-xs text-[#4B5851]">
+                      يمكن للمسؤول إنشاء حسابات المعلمين والإدارة وتعديل الأدوار من نافذة الإدارة الرسمية (أو اختصار F8).
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={openAdminAccountModal}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs font-semibold rounded-lg hover:bg-[#083628] cursor-pointer"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>إنشاء / إدارة حساب رسمي</span>
+                    </button>
+                    <div className="inline-flex items-center gap-1 p-1 bg-[#F3EDE0] border border-[#E2D9C5] rounded-xl text-xs">
                     {[
                       { id: 'all', label: `الكل (${allUsers.length})` },
                       { id: 'pending', label: `قيد المراجعة (${pendingAccountsCount})` },
@@ -981,6 +1123,7 @@ export const AdminDashboard: React.FC = () => {
                         {f.label}
                       </button>
                     ))}
+                    </div>
                   </div>
                 </div>
 
@@ -1082,8 +1225,13 @@ export const AdminDashboard: React.FC = () => {
                 <button
                   type="button"
                   onClick={async () => {
-                    await syncDefaultCoursesToFirestore();
-                    setActionNotice('تم حفظ ومزامنة الدورات الثلاث في Firestore.');
+                    setActionError('');
+                    try {
+                      await syncDefaultCoursesToFirestore();
+                      setActionNotice('تم حفظ ومزامنة الدورات الثلاث في Firestore.');
+                    } catch (err) {
+                      setActionError(getFriendlyErrorMessage(err, 'تعذر مزامنة الدورات.'));
+                    }
                   }}
                   className="px-4 py-2 bg-[#0D4A38] text-[#FAF7F0] text-xs font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
                 >
@@ -1093,10 +1241,13 @@ export const AdminDashboard: React.FC = () => {
                   type="button"
                   disabled={seedingMats}
                   onClick={async () => {
+                    setActionError('');
                     setSeedingMats(true);
                     try {
                       const count = await seedDefaultCourseMaterials();
                       setActionNotice(`تم نشر ${count} مادة تعليمية محمية للدورات الثلاث بنجاح.`);
+                    } catch (err) {
+                      setActionError(getFriendlyErrorMessage(err, 'تعذر نشر المواد المبدئية.'));
                     } finally {
                       setSeedingMats(false);
                     }
@@ -1135,6 +1286,7 @@ export const AdminDashboard: React.FC = () => {
                   onSubmit={async (e) => {
                     e.preventDefault();
                     if (!matTitle.trim() || !matContent.trim()) return;
+                    setActionError('');
                     setSavingMat(true);
                     try {
                       await saveCourseMaterial({
@@ -1149,6 +1301,8 @@ export const AdminDashboard: React.FC = () => {
                       setMatContent('');
                       setMatResourceUrl('');
                       setActionNotice('تم حفظ المادة المحمية للدورة المحددة بنجاح.');
+                    } catch (err) {
+                      setActionError(getFriendlyErrorMessage(err, 'تعذر حفظ المادة التعليمية.'));
                     } finally {
                       setSavingMat(false);
                     }

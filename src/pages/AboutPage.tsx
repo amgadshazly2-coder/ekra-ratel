@@ -56,7 +56,7 @@ export const AboutPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => navigate('student-auth')}
+                  onClick={() => navigate('register')}
                   className="px-5 py-3 bg-[#FFFDF9] border border-[#E2D9C5] text-[#18201C] text-sm font-medium rounded-lg hover:bg-[#F3EDE0] cursor-pointer"
                 >
                   ابدأ رحلة التسجيل

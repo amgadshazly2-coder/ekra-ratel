@@ -376,7 +376,7 @@ export const CourseDetailPage: React.FC = () => {
                 {!auth && (
                   <button
                     type="button"
-                    onClick={() => navigate('student-auth')}
+                    onClick={() => navigate('auth')}
                     className="px-5 py-2.5 border border-[#E2D9C5] bg-[#FFFDF9] text-[#18201C] text-xs font-medium rounded-lg hover:bg-[#F3EDE0] cursor-pointer"
                   >
                     تسجيل الدخول

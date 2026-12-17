@@ -30,15 +30,16 @@ import {
 } from 'firebase/firestore';
 import { COURSES, DEFAULT_COURSE_MATERIALS } from '../data/academyData';
 import {
-  BOOTSTRAPPED_ADMIN_EMAIL,
   OperationType,
   auth,
   db,
+  formatFirebaseAuthError,
   googleProvider,
   handleFirestoreError,
 } from '../lib/firebase';
 import { clampString, getCourseQuota, sanitizeId } from '../lib/validation';
 import {
+  AcademyNotification,
   AccountStatus,
   AgoraMonthlyUsage,
   AgoraTokenResponse,
@@ -52,8 +53,10 @@ import {
   CourseId,
   CourseMaterialKind,
   CourseRestrictedMaterial,
+  CreateManagedAccountPayload,
   LessonSession,
   LessonType,
+  ManagedAccountRecord,
   ManualPayment,
   ManualPaymentMethod,
   MemorizationStatus,
@@ -66,8 +69,10 @@ import {
   SurahProgress,
   TeacherApplication,
   TeacherApplicationStatus,
+  UpdateManagedAccountPayload,
   UserPrivateInfoRecord,
   UserProfileRecord,
+  UserRole,
 } from '../types/academy';
 
 interface AcademyContextValue {
@@ -80,12 +85,11 @@ interface AcademyContextValue {
   userProfile: UserProfileRecord | null;
   userPrivateInfo: UserPrivateInfoRecord | null;
   myTeacherApp: TeacherApplication | null;
-  signInWithGoogle: (intendedRole?: 'student' | 'teacher') => Promise<AuthSession>;
+  signInWithGoogle: () => Promise<AuthSession>;
   registerWithEmail: (
     name: string,
     email: string,
     password: string,
-    role: 'student' | 'teacher',
     privateInfo: { phone: string; ageGroup?: string; learningLevel?: string }
   ) => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<AuthSession>;
@@ -99,6 +103,15 @@ interface AcademyContextValue {
     learningLevel: string;
   }) => Promise<void>;
   logout: () => Promise<void>;
+  adminAccountModalOpen: boolean;
+  openAdminAccountModal: () => void;
+  closeAdminAccountModal: () => void;
+  fetchManagedAccounts: () => Promise<ManagedAccountRecord[]>;
+  createManagedAccount: (payload: CreateManagedAccountPayload) => Promise<ManagedAccountRecord>;
+  updateManagedAccount: (
+    uid: string,
+    payload: UpdateManagedAccountPayload
+  ) => Promise<ManagedAccountRecord>;
   coursesCatalog: Course[];
   enrollments: StudentEnrollment[];
   courseAccessGrants: CourseAccessGrant[];
@@ -109,6 +122,9 @@ interface AcademyContextValue {
   payments: ManualPayment[];
   auditLogs: AuditLogEntry[];
   inquiries: ContactInquiry[];
+  notifications: AcademyNotification[];
+  markNotificationRead: (notificationId: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
   surahProgress: Record<number, SurahProgress>;
   submitEnrollment: (payload: {
     studentName: string;
@@ -120,17 +136,6 @@ interface AcademyContextValue {
     preferredSchedule: string;
     notes: string;
   }) => Promise<StudentEnrollment>;
-  submitTeacherApplication: (payload: {
-    fullName: string;
-    email: string;
-    phone: string;
-    qualifications: string;
-    experienceSummary: string;
-    specialties: CourseId[];
-    weeklyHours: string;
-    recitationNote: string;
-    availabilityWindows: string[];
-  }) => Promise<TeacherApplication>;
   updateTeacherAvailability: (
     availabilityWindows: string[],
     weeklyHours: string,
@@ -354,8 +359,8 @@ const VALID_ROUTES: PageRoute[] = [
   'about',
   'courses',
   'course-detail',
-  'student-auth',
-  'teacher-auth',
+  'auth',
+  'register',
   'student-dashboard',
   'teacher-dashboard',
   'admin-dashboard',
@@ -369,6 +374,8 @@ function parseHash(): { route: PageRoute; courseId: CourseId } {
   }
   const raw = window.location.hash.replace(/^#/, '');
   if (!raw) return { route: 'home', courseId: 'noor-albayan' };
+  if (raw === 'student-auth') return { route: 'register', courseId: 'noor-albayan' };
+  if (raw === 'teacher-auth' || raw === 'login') return { route: 'auth', courseId: 'noor-albayan' };
   if (raw.startsWith('course/')) {
     const cid = raw.replace('course/', '') as CourseId;
     if (cid === 'noor-albayan' || cid === 'tuhfat-alatfal' || cid === 'tajweed-correction') {
@@ -418,6 +425,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [enrollmentDrawerCourseId, setEnrollmentDrawerCourseId] = useState<CourseId | null>(null);
   const openEnrollmentDrawer = (courseId: CourseId) => setEnrollmentDrawerCourseId(courseId);
   const closeEnrollmentDrawer = () => setEnrollmentDrawerCourseId(null);
+  const [adminAccountModalOpen, setAdminAccountModalOpen] = useState(false);
 
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -436,6 +444,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [payments, setPayments] = useState<ManualPayment[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [inquiries, setInquiries] = useState<ContactInquiry[]>([]);
+  const [notifications, setNotifications] = useState<AcademyNotification[]>([]);
   const [agoraUsage, setAgoraUsage] = useState<AgoraMonthlyUsage | null>(null);
   const [activeClassroomLesson, setActiveClassroomLesson] = useState<LessonSession | null>(null);
   const openClassroom = (lesson: LessonSession) => setActiveClassroomLesson(lesson);
@@ -528,17 +537,89 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     void loadCourses();
   }, []);
 
-  // Resolve Auth + RBAC role cleanly
-  const resolveUserSession = async (user: User): Promise<AuthSession> => {
-    let isAdminUser = false;
-    if (user.emailVerified && user.email === BOOTSTRAPPED_ADMIN_EMAIL) {
-      isAdminUser = true;
-    } else if (user.emailVerified) {
+  const PENDING_REG_PREFIX = 'iqra_pending_reg_';
+
+  const savePendingRegistration = (
+    uid: string,
+    payload: {
+      role: 'student' | 'teacher';
+      name: string;
+      privateInfo: { phone: string; ageGroup?: string; learningLevel?: string };
+    }
+  ) => {
+    try {
+      sessionStorage.setItem(`${PENDING_REG_PREFIX}${uid}`, JSON.stringify(payload));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const readPendingRegistration = (
+    uid: string
+  ): {
+    role: 'student' | 'teacher';
+    name: string;
+    privateInfo: { phone: string; ageGroup?: string; learningLevel?: string };
+  } | null => {
+    try {
+      const raw = sessionStorage.getItem(`${PENDING_REG_PREFIX}${uid}`);
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  };
+
+  const clearPendingRegistration = (uid: string) => {
+    try {
+      sessionStorage.removeItem(`${PENDING_REG_PREFIX}${uid}`);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  // Resolve Auth + RBAC role cleanly (Firebase Custom Claims first, then /admins + /users)
+  const resolveUserSession = async (
+    user: User,
+    forceTokenRefresh = false
+  ): Promise<AuthSession> => {
+    let claimRole: UserRole | null = null;
+    try {
+      const tokenResult = await user.getIdTokenResult(forceTokenRefresh);
+      if (user.emailVerified) {
+        if (tokenResult.claims?.admin === true || tokenResult.claims?.role === 'admin') {
+          claimRole = 'admin';
+        } else if (tokenResult.claims?.role === 'teacher' || tokenResult.claims?.teacher === true) {
+          claimRole = 'teacher';
+        } else if (tokenResult.claims?.role === 'student') {
+          claimRole = 'student';
+        }
+      }
+    } catch {
+      // ignore token claim lookup error
+    }
+
+    if (claimRole !== 'admin' && user.emailVerified) {
       try {
         const adminSnap = await getDoc(doc(db, 'admins', user.uid));
-        if (adminSnap.exists()) isAdminUser = true;
+        if (adminSnap.exists()) claimRole = 'admin';
       } catch {
         // not an admin
+      }
+    }
+
+    const pendingReg = readPendingRegistration(user.uid);
+    if (user.emailVerified && claimRole !== 'admin' && claimRole !== 'teacher' && pendingReg) {
+      try {
+        await ensureUserProfileDocs(
+          user,
+          'student',
+          pendingReg.name || user.displayName || 'طالب',
+          pendingReg.privateInfo
+        );
+        clearPendingRegistration(user.uid);
+      } catch {
+        // non-fatal if offline or already exists
       }
     }
 
@@ -580,15 +661,28 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       } catch {
         setUserPrivateInfo(null);
       }
+    } else {
+      setUserPrivateInfo(null);
     }
 
+    const resolvedRole: UserRole = claimRole ?? profile?.role ?? 'student';
     const session: AuthSession = {
       uid: user.uid,
-      role: isAdminUser ? 'admin' : profile?.role ?? 'student',
-      name: profile?.displayName || user.displayName || user.email?.split('@')[0] || 'مستخدم',
+      role: resolvedRole,
+      name:
+        profile?.displayName ||
+        pendingReg?.name ||
+        user.displayName ||
+        user.email?.split('@')[0] ||
+        'مستخدم',
       email: user.email || '',
       emailVerified: user.emailVerified,
-      accountStatus: isAdminUser ? 'approved' : profile?.accountStatus ?? 'pending',
+      accountStatus:
+        resolvedRole === 'admin'
+          ? profile?.accountStatus === 'suspended'
+            ? 'suspended'
+            : 'approved'
+          : profile?.accountStatus ?? 'pending',
     };
     setAuthSession(session);
     return session;
@@ -611,6 +705,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setPayments([]);
         setAuditLogs([]);
         setInquiries([]);
+        setNotifications([]);
         setAuthReady(true);
         return;
       }
@@ -658,15 +753,15 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       courseId: x.courseId,
       enrollmentId: x.enrollmentId,
       assignedTeacherId: x.assignedTeacherId || undefined,
+      assignedTeacherName: x.assignedTeacherName || undefined,
       status: (x.status as CourseAccessStatus) || 'suspended',
       paymentStatus: x.paymentStatus || 'unpaid',
-      totalLessons: x.totalLessons ?? 10,
+      totalLessonsAllocated: x.totalLessonsAllocated ?? x.totalLessons ?? 10,
       lessonsCompleted: x.lessonsCompleted ?? 0,
       remainingLessons: x.remainingLessons ?? 0,
       startsAt: formatIsoOptional(x.startsAt),
       expiresAt: formatIsoOptional(x.expiresAt),
       updatedByUid: x.updatedByUid || '',
-      createdAt: formatTs(x.createdAt),
       updatedAt: formatTs(x.updatedAt),
     };
   };
@@ -1093,33 +1188,76 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setSessions([]);
       }
 
-      unsubs.push(
-        onSnapshot(
-          query(collection(db, 'payments'), where('studentId', '==', uid), limit(25)),
-          (snap) => {
-            setPayments(
-              snap.docs.map((d) => {
-                const x = d.data();
-                return {
-                  id: d.id,
-                  enrollmentId: x.enrollmentId,
-                  studentId: x.studentId,
-                  studentName: x.studentName,
-                  courseId: x.courseId,
-                  amountEgp: x.amountEgp,
-                  paymentMethod: x.paymentMethod,
-                  referenceNote: x.referenceNote || undefined,
-                  recordedByUid: x.recordedByUid,
-                  recordedByEmail: x.recordedByEmail,
-                  createdAt: formatTs(x.createdAt),
-                };
-              })
-            );
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
-        )
-      );
+      if (authSession.accountStatus === 'approved') {
+        unsubs.push(
+          onSnapshot(
+            query(collection(db, 'payments'), where('studentId', '==', uid), limit(25)),
+            (snap) => {
+              setPayments(
+                snap.docs.map((d) => {
+                  const x = d.data();
+                  return {
+                    id: d.id,
+                    enrollmentId: x.enrollmentId,
+                    studentId: x.studentId,
+                    studentName: x.studentName,
+                    courseId: x.courseId,
+                    amountEgp: x.amountEgp,
+                    paymentMethod: x.paymentMethod,
+                    referenceNote: x.referenceNote || undefined,
+                    recordedByUid: x.recordedByUid,
+                    recordedByEmail: x.recordedByEmail,
+                    createdAt: formatTs(x.createdAt),
+                  };
+                })
+              );
+            },
+            (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
+          )
+        );
+      } else {
+        setPayments([]);
+      }
     }
+
+    // Scoped notifications (admins read recipientRole == 'admin'; students/teachers read recipientUid == uid)
+    const notifQuery =
+      role === 'admin'
+        ? query(collection(db, 'notifications'), where('recipientRole', '==', 'admin'), limit(50))
+        : query(collection(db, 'notifications'), where('recipientUid', '==', uid), limit(30));
+
+    unsubs.push(
+      onSnapshot(
+        notifQuery,
+        (snap) => {
+          const items: AcademyNotification[] = snap.docs
+            .map((d) => {
+              const x = d.data();
+              const ms = x.createdAt instanceof Timestamp ? x.createdAt.toMillis() : 0;
+              return {
+                id: d.id,
+                recipientRole: x.recipientRole,
+                recipientUid: x.recipientUid,
+                type: x.type,
+                title: x.title,
+                message: x.message,
+                relatedCollection: x.relatedCollection,
+                relatedId: x.relatedId,
+                actorUid: x.actorUid,
+                read: Boolean(x.read),
+                createdAt: formatTs(x.createdAt),
+                _sortMs: ms,
+              };
+            })
+            .sort((a, b) => b._sortMs - a._sortMs)
+            .map(({ _sortMs: _ignored, ...rest }) => rest);
+          setNotifications(items);
+        },
+        () => {
+          setNotifications([]);
+        }
+      )
+    );
 
     // Per-user Quran memorization progress (all 114 surahs + verse-level arrays)
     unsubs.push(
@@ -1299,21 +1437,32 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     for (const courseId of entitledCourses) {
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'courses', courseId, 'materials'), orderBy('sortOrder', 'asc'), limit(40)),
+          query(collection(db, 'courses', courseId, 'materials'), orderBy('lessonOrder', 'asc'), limit(40)),
           (snap) => {
             const list: CourseRestrictedMaterial[] = snap.docs.map((d) => {
               const x = d.data();
+              const order =
+                typeof x.lessonOrder === 'number'
+                  ? x.lessonOrder
+                  : typeof x.sortOrder === 'number'
+                  ? x.sortOrder
+                  : 1;
+              const rawType = (x.materialType || x.kind || 'lesson_guide') as string;
+              const mappedKind: CourseMaterialKind =
+                rawType === 'pdf_resource' || rawType === 'audio_drill' || rawType === 'assignment'
+                  ? rawType
+                  : 'lesson_guide';
               return {
                 id: d.id,
                 courseId: (x.courseId as CourseId) || courseId,
                 title: x.title,
-                moduleNumber: x.moduleNumber || '01',
-                kind: (x.kind as CourseMaterialKind) || 'lesson_guide',
-                content: x.content,
+                moduleNumber: x.moduleNumber || String(order).padStart(2, '0'),
+                kind: mappedKind,
+                content: x.summary ?? x.content ?? '',
                 resourceUrl: x.resourceUrl || undefined,
-                sortOrder: typeof x.sortOrder === 'number' ? x.sortOrder : 1,
+                sortOrder: order,
                 updatedByUid: x.updatedByUid || '',
-                createdAt: formatTs(x.createdAt),
+                createdAt: formatTs(x.createdAt ?? x.updatedAt),
                 updatedAt: formatTs(x.updatedAt),
               };
             });
@@ -1360,6 +1509,18 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     displayName: string,
     privateInfo?: { phone: string; ageGroup?: string; learningLevel?: string }
   ) => {
+    if (!user.emailVerified) return;
+
+    // Never overwrite or downgrade an administrator profile
+    try {
+      const tokenRes = await user.getIdTokenResult();
+      if (tokenRes.claims?.admin === true || tokenRes.claims?.role === 'admin') return;
+      const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+      if (adminSnap.exists()) return;
+    } catch {
+      // proceed if not admin
+    }
+
     const userRef = doc(db, 'users', user.uid);
     const existingSnap = await getDoc(userRef);
     const safeName = clampString(displayName, 2, 100, 'مستخدم');
@@ -1390,42 +1551,61 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  const signInWithGoogle = async (intendedRole: 'student' | 'teacher' = 'student') => {
-    const cred = await signInWithPopup(auth, googleProvider);
-    const user = cred.user;
-    const isBootstrappedAdmin = user.email === BOOTSTRAPPED_ADMIN_EMAIL;
-    if (!isBootstrappedAdmin) {
-      await ensureUserProfileDocs(
-        user,
-        intendedRole,
-        user.displayName || user.email?.split('@')[0] || 'مستخدم'
-      );
+  const signInWithGoogle = async () => {
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const user = cred.user;
+      const tokenResult = await user.getIdTokenResult(true);
+      const hasExistingRoleClaim =
+        tokenResult.claims?.admin === true ||
+        tokenResult.claims?.role === 'admin' ||
+        tokenResult.claims?.role === 'teacher' ||
+        tokenResult.claims?.teacher === true;
+      if (!hasExistingRoleClaim) {
+        await ensureUserProfileDocs(
+          user,
+          'student',
+          user.displayName || user.email?.split('@')[0] || 'طالب'
+        );
+      }
+      return resolveUserSession(user, true);
+    } catch (err) {
+      const formatted = formatFirebaseAuthError(err);
+      throw Object.assign(new Error(formatted.message), { code: formatted.code });
     }
-    return resolveUserSession(user);
   };
 
+  // Public registration creates student accounts ONLY; teachers & admins are provisioned exclusively by Admins
   const registerWithEmail = async (
     name: string,
     email: string,
     password: string,
-    role: 'student' | 'teacher',
     privateInfo: { phone: string; ageGroup?: string; learningLevel?: string }
   ) => {
-    const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-    await updateProfile(cred.user, { displayName: clampString(name, 2, 100, 'مستخدم') });
-    await sendEmailVerification(cred.user);
-    await resolveUserSession(cred.user);
-    // Note: profile creation in Firestore requires email_verified == true in rules;
-    // once verified (or if using Google Sign-In), ensureUserProfileDocs runs cleanly.
-    if (cred.user.emailVerified) {
-      await ensureUserProfileDocs(cred.user, role, name, privateInfo);
-      await resolveUserSession(cred.user);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      await updateProfile(cred.user, { displayName: clampString(name, 2, 100, 'طالب') });
+      savePendingRegistration(cred.user.uid, { role: 'student', name, privateInfo });
+      await sendEmailVerification(cred.user);
+      if (cred.user.emailVerified) {
+        await ensureUserProfileDocs(cred.user, 'student', name, privateInfo);
+        clearPendingRegistration(cred.user.uid);
+      }
+      await resolveUserSession(cred.user, true);
+    } catch (err) {
+      const formatted = formatFirebaseAuthError(err);
+      throw Object.assign(new Error(formatted.message), { code: formatted.code });
     }
   };
 
   const loginWithEmail = async (email: string, password: string): Promise<AuthSession> => {
-    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-    return resolveUserSession(cred.user);
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      return resolveUserSession(cred.user, true);
+    } catch (err) {
+      const formatted = formatFirebaseAuthError(err);
+      throw Object.assign(new Error(formatted.message), { code: formatted.code });
+    }
   };
 
   const resetPassword = async (email: string): Promise<void> => {
@@ -1433,19 +1613,29 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!cleaned || !cleaned.includes('@')) {
       throw new Error('يرجى إدخال بريد إلكتروني صحيح لاستعادة كلمة المرور.');
     }
-    await sendPasswordResetEmail(auth, cleaned);
+    try {
+      await sendPasswordResetEmail(auth, cleaned);
+    } catch (err) {
+      const formatted = formatFirebaseAuthError(err);
+      throw Object.assign(new Error(formatted.message), { code: formatted.code });
+    }
   };
 
   const resendVerificationEmail = async () => {
-    if (auth.currentUser && !auth.currentUser.emailVerified) {
-      await sendEmailVerification(auth.currentUser);
+    try {
+      if (auth.currentUser && !auth.currentUser.emailVerified) {
+        await sendEmailVerification(auth.currentUser);
+      }
+    } catch (err) {
+      const formatted = formatFirebaseAuthError(err);
+      throw Object.assign(new Error(formatted.message), { code: formatted.code });
     }
   };
 
   const refreshAuthUser = async () => {
     if (auth.currentUser) {
       await reload(auth.currentUser);
-      await resolveUserSession(auth.currentUser);
+      await resolveUserSession(auth.currentUser, true);
     }
   };
 
@@ -1488,8 +1678,120 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const logout = async () => {
+    setAdminAccountModalOpen(false);
     await signOut(auth);
     navigate('home');
+  };
+
+  const openAdminAccountModal = () => {
+    if (
+      firebaseUser &&
+      firebaseUser.emailVerified &&
+      authSession?.role === 'admin' &&
+      authSession.accountStatus === 'approved'
+    ) {
+      setAdminAccountModalOpen(true);
+    }
+  };
+
+  const closeAdminAccountModal = () => {
+    setAdminAccountModalOpen(false);
+  };
+
+  const getVerifiedAdminToken = async (): Promise<string> => {
+    if (
+      !firebaseUser ||
+      !firebaseUser.emailVerified ||
+      authSession?.role !== 'admin' ||
+      authSession.accountStatus !== 'approved'
+    ) {
+      throw new Error('صلاحية الإدارة الموثقة مطلوبة لتنفيذ هذا الإجراء.');
+    }
+    return firebaseUser.getIdToken(true);
+  };
+
+  const fetchManagedAccounts = async (): Promise<ManagedAccountRecord[]> => {
+    const idToken = await getVerifiedAdminToken();
+    const res = await fetch('/api/admin/accounts', {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      accounts?: ManagedAccountRecord[];
+      message?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.message || 'تعذر تحميل قائمة الحسابات من الخادم.');
+    }
+    return data.accounts ?? [];
+  };
+
+  const createManagedAccount = async (
+    payload: CreateManagedAccountPayload
+  ): Promise<ManagedAccountRecord> => {
+    const idToken = await getVerifiedAdminToken();
+    const res = await fetch('/api/admin/accounts', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      account?: ManagedAccountRecord;
+      message?: string;
+    };
+    if (!res.ok || !data.account) {
+      throw new Error(data.message || 'تعذر إنشاء الحساب الرسمي.');
+    }
+    return data.account;
+  };
+
+  const updateManagedAccount = async (
+    uid: string,
+    payload: UpdateManagedAccountPayload
+  ): Promise<ManagedAccountRecord> => {
+    const idToken = await getVerifiedAdminToken();
+    const res = await fetch(`/api/admin/accounts/${encodeURIComponent(uid)}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      account?: ManagedAccountRecord;
+      message?: string;
+    };
+    if (!res.ok || !data.account) {
+      throw new Error(data.message || 'تعذر تحديث الحساب.');
+    }
+    return data.account;
+  };
+
+  const markNotificationRead = async (notificationId: string) => {
+    if (!firebaseUser) return;
+    try {
+      await updateDoc(doc(db, 'notifications', notificationId), { read: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `notifications/${notificationId}`);
+    }
+  };
+
+  const markAllNotificationsRead = async () => {
+    if (!firebaseUser) return;
+    const unread = notifications.filter((n) => !n.read);
+    if (unread.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      for (const item of unread.slice(0, 50)) {
+        batch.update(doc(db, 'notifications', item.id), { read: true });
+      }
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'notifications');
+    }
   };
 
   const submitEnrollment = async (payload: {
@@ -1505,19 +1807,25 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!firebaseUser || !firebaseUser.emailVerified) {
       throw new Error('يرجى تسجيل الدخول بحساب مفعّل لإرسال طلب الالتحاق.');
     }
-    await ensureUserProfileDocs(firebaseUser, 'student', payload.studentName, {
-      phone: payload.studentPhone,
-      ageGroup: payload.ageGroup,
-      learningLevel: payload.currentLevel,
-    });
+    if (authSession?.role === 'teacher') {
+      throw new Error('هذا الحساب مسجل كمعلم؛ يرجى استخدام حساب طالب للتسجيل في الدورات.');
+    }
+    if (authSession?.role !== 'admin') {
+      await ensureUserProfileDocs(firebaseUser, 'student', payload.studentName, {
+        phone: payload.studentPhone,
+        ageGroup: payload.ageGroup,
+        learningLevel: payload.currentLevel,
+      });
+    }
 
     const quota = getCourseQuota(payload.courseId);
-    const enrollmentId = `enr_${Date.now()}`;
+    const enrollmentId = `enr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const path = `enrollments/${enrollmentId}`;
+    const safeName = clampString(payload.studentName, 2, 100, 'طالب');
 
     const docPayload = {
       studentId: firebaseUser.uid,
-      studentName: clampString(payload.studentName, 2, 100, 'طالب'),
+      studentName: safeName,
       studentEmail: clampString(payload.studentEmail || firebaseUser.email || '', 3, 150, 'student@example.com'),
       studentPhone: clampString(payload.studentPhone, 6, 30, '0100000000'),
       ageGroup: clampString(payload.ageGroup, 2, 60, 'ناشئ'),
@@ -1538,7 +1846,21 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
 
     try {
-      await setDoc(doc(db, 'enrollments', enrollmentId), docPayload);
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'enrollments', enrollmentId), docPayload);
+      batch.set(doc(db, 'notifications', `notif_${enrollmentId}`), {
+        recipientRole: 'admin',
+        recipientUid: 'admins',
+        type: 'enrollment_request',
+        title: `طلب التحاق جديد — ${safeName}`,
+        message: `قدّم الطالب ${safeName} طلباً للالتحاق بدورة ${payload.courseId} وينتظر المراجعة وتأكيد السداد اليدوي.`,
+        relatedCollection: 'enrollments',
+        relatedId: enrollmentId,
+        actorUid: firebaseUser.uid,
+        read: false,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
       const today = new Date().toISOString().slice(0, 10);
       return {
         ...docPayload,
@@ -1551,59 +1873,6 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  const submitTeacherApplication = async (payload: {
-    fullName: string;
-    email: string;
-    phone: string;
-    qualifications: string;
-    experienceSummary: string;
-    specialties: CourseId[];
-    weeklyHours: string;
-    recitationNote: string;
-    availabilityWindows: string[];
-  }): Promise<TeacherApplication> => {
-    if (!firebaseUser || !firebaseUser.emailVerified) {
-      throw new Error('يرجى تسجيل الدخول بحساب مفعّل لتقديم طلب المعلم.');
-    }
-    await ensureUserProfileDocs(firebaseUser, 'teacher', payload.fullName, {
-      phone: payload.phone,
-    });
-
-    const teacherId = firebaseUser.uid;
-    const path = `teacherApplications/${teacherId}`;
-    const specialties = payload.specialties.slice(0, 3);
-    const availabilityWindows = payload.availabilityWindows.slice(0, 6);
-
-    const docPayload = {
-      uid: firebaseUser.uid,
-      fullName: clampString(payload.fullName, 2, 100, 'معلم'),
-      email: clampString(payload.email || firebaseUser.email || '', 3, 150, 'teacher@example.com'),
-      phone: clampString(payload.phone, 6, 30, '0100000000'),
-      qualifications: clampString(payload.qualifications, 2, 300, 'إجازة / تأهيل قرآني'),
-      experienceSummary: clampString(payload.experienceSummary, 5, 800, 'خبرة في تعليم القرآن الكريم'),
-      specialties: specialties.length > 0 ? specialties : (['noor-albayan'] as CourseId[]),
-      weeklyHours: clampString(payload.weeklyHours, 2, 60, '10 ساعات'),
-      availabilityWindows:
-        availabilityWindows.length > 0 ? availabilityWindows : ['المساء (6:00 - 10:00)'],
-      recitationNote: clampString(payload.recitationNote, 0, 500),
-      status: 'pending_interview' as const,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-
-    try {
-      await setDoc(doc(db, 'teacherApplications', teacherId), docPayload);
-      const today = new Date().toISOString().slice(0, 10);
-      return {
-        ...docPayload,
-        id: teacherId,
-        createdAt: today,
-        updatedAt: today,
-      };
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, path);
-    }
-  };
 
   const updateTeacherAvailability = async (
     availabilityWindows: string[],
@@ -1698,15 +1967,16 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
       }
 
-      // Sync authoritative per-course access grant document
+      // Sync authoritative per-course access grant document (exact blueprint schema)
       const accessPayload: Record<string, unknown> = {
         studentId: enr.studentId,
         courseId: enr.courseId,
         enrollmentId: enr.id,
         assignedTeacherId: teacher.uid,
+        assignedTeacherName: clampString(teacher.fullName, 2, 100),
         status: isPaid && enr.remainingLessons > 0 ? 'active' : 'suspended',
         paymentStatus: enr.paymentStatus,
-        totalLessons: enr.totalLessonsAllocated,
+        totalLessonsAllocated: enr.totalLessonsAllocated,
         lessonsCompleted: enr.lessonsCompleted,
         remainingLessons: enr.remainingLessons,
         startsAt: startsTs,
@@ -1714,11 +1984,20 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updatedByUid: firebaseUser.uid,
         updatedAt: serverTimestamp(),
       };
-      const existingAccessSnap = await getDoc(doc(db, 'courseAccess', accessId));
-      if (!existingAccessSnap.exists()) {
-        accessPayload.createdAt = serverTimestamp();
-      }
-      batch.set(doc(db, 'courseAccess', accessId), accessPayload, { merge: true });
+      batch.set(doc(db, 'courseAccess', accessId), accessPayload);
+
+      batch.set(doc(db, 'notifications', `notif_assign_${enr.id}_${Date.now()}`), {
+        recipientRole: 'student',
+        recipientUid: enr.studentId,
+        type: 'enrollment_approved',
+        title: 'تم اعتماد التحاقك وإسناد المعلم',
+        message: `تم إسناد طلبك في ${enr.courseId} إلى المعلم ${teacher.fullName}، موعد الحصة الأولى: ${dateLabel} (${timeLabel}).`,
+        relatedCollection: 'enrollments',
+        relatedId: enr.id,
+        actorUid: firebaseUser.uid,
+        read: false,
+        createdAt: serverTimestamp(),
+      });
 
       batch.set(doc(db, 'lessons', lessonId), {
         enrollmentId,
@@ -1807,15 +2086,15 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
 
       const accessRef = doc(db, 'courseAccess', accessId);
-      const existingAccess = await getDoc(accessRef);
       const accessDoc: Record<string, unknown> = {
         studentId: enr.studentId,
         courseId: enr.courseId,
         enrollmentId: enr.id,
         ...(enr.assignedTeacherId ? { assignedTeacherId: enr.assignedTeacherId } : {}),
+        ...(enr.assignedTeacherName ? { assignedTeacherName: clampString(enr.assignedTeacherName, 2, 100) } : {}),
         status: 'active',
         paymentStatus: 'paid_manual',
-        totalLessons,
+        totalLessonsAllocated: totalLessons,
         lessonsCompleted: enr.lessonsCompleted,
         remainingLessons,
         startsAt: startsTs,
@@ -1823,8 +2102,20 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updatedByUid: firebaseUser.uid,
         updatedAt: serverTimestamp(),
       };
-      if (!existingAccess.exists()) accessDoc.createdAt = serverTimestamp();
-      batch.set(accessRef, accessDoc, { merge: true });
+      batch.set(accessRef, accessDoc);
+
+      batch.set(doc(db, 'notifications', `notif_pay_${enr.id}_${Date.now()}`), {
+        recipientRole: 'student',
+        recipientUid: enr.studentId,
+        type: 'payment_verified',
+        title: 'تم تأكيد السداد وتفعيل اشتراك الدورة',
+        message: `تم تفعيل وصولك الكامل إلى منهج دورة ${enr.courseId} (${remainingLessons} حصص متبقية).`,
+        relatedCollection: 'courseAccess',
+        relatedId: accessId,
+        actorUid: firebaseUser.uid,
+        read: false,
+        createdAt: serverTimestamp(),
+      });
 
       if (typeof payload.amountEgp === 'number' && payload.amountEgp > 0) {
         const paymentId = `pay_${Date.now()}`;
@@ -2009,13 +2300,38 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       batch.update(doc(db, 'teacherApplications', teacherId), updateObj);
       if (status === 'approved') {
         batch.update(doc(db, 'users', teacherId), {
+          role: 'teacher',
           accountStatus: 'approved',
           updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'notifications', `notif_tapp_${teacherId}_${Date.now()}`), {
+          recipientRole: 'teacher',
+          recipientUid: teacherId,
+          type: 'teacher_approved',
+          title: 'تم اعتماد حسابك كمعلم رسمي',
+          message: 'مبارك لك! تم اعتماد طلبك وتفعيل صلاحيات بوابة المعلمين لاستقبال الطلاب المسندين.',
+          relatedCollection: 'teacherApplications',
+          relatedId: teacherId,
+          actorUid: firebaseUser.uid,
+          read: false,
+          createdAt: serverTimestamp(),
         });
       } else if (status === 'rejected') {
         batch.update(doc(db, 'users', teacherId), {
           accountStatus: 'suspended',
           updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'notifications', `notif_trej_${teacherId}_${Date.now()}`), {
+          recipientRole: 'teacher',
+          recipientUid: teacherId,
+          type: 'teacher_rejected',
+          title: 'تحديث بخصوص طلب الانضمام',
+          message: 'نعتذر، لم يتم اعتماد طلب الانضمام حالياً. يمكنك التواصل مع الإدارة لمزيد من التفاصيل.',
+          relatedCollection: 'teacherApplications',
+          relatedId: teacherId,
+          actorUid: firebaseUser.uid,
+          read: false,
+          createdAt: serverTimestamp(),
         });
       }
       writeAuditEntryToBatch(
@@ -2108,15 +2424,15 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
 
       const accessRef = doc(db, 'courseAccess', accessId);
-      const accessSnap = await getDoc(accessRef);
       const accessPayload: Record<string, unknown> = {
         studentId: enr.studentId,
         courseId: enr.courseId,
         enrollmentId: enr.id,
         ...(enr.assignedTeacherId ? { assignedTeacherId: enr.assignedTeacherId } : {}),
+        ...(enr.assignedTeacherName ? { assignedTeacherName: clampString(enr.assignedTeacherName, 2, 100) } : {}),
         status: 'active',
         paymentStatus: 'paid_manual',
-        totalLessons,
+        totalLessonsAllocated: totalLessons,
         lessonsCompleted: enr.lessonsCompleted,
         remainingLessons,
         startsAt: startsTs,
@@ -2124,8 +2440,20 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updatedByUid: firebaseUser.uid,
         updatedAt: serverTimestamp(),
       };
-      if (!accessSnap.exists()) accessPayload.createdAt = serverTimestamp();
-      batch.set(accessRef, accessPayload, { merge: true });
+      batch.set(accessRef, accessPayload);
+
+      batch.set(doc(db, 'notifications', `notif_pay_${enr.id}_${Date.now()}`), {
+        recipientRole: 'student',
+        recipientUid: enr.studentId,
+        type: 'payment_verified',
+        title: 'تم تأكيد السداد اليدوي وتفعيل اشتراكك',
+        message: `تم تسجيل دفعة بقيمة ${payload.amountEgp} ج.م وتفعيل وصولك لدورة ${enr.courseId} (${remainingLessons} حصص متبقية).`,
+        relatedCollection: 'payments',
+        relatedId: paymentId,
+        actorUid: firebaseUser.uid,
+        read: false,
+        createdAt: serverTimestamp(),
+      });
 
       writeAuditEntryToBatch(
         batch,
@@ -2674,11 +3002,13 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (firebaseUser && firebaseUser.emailVerified) {
       try {
-        await ensureUserProfileDocs(
-          firebaseUser,
-          authSession?.role === 'teacher' ? 'teacher' : 'student',
-          authSession?.name || firebaseUser.displayName || 'مستخدم'
-        );
+        if (authSession?.role !== 'admin') {
+          await ensureUserProfileDocs(
+            firebaseUser,
+            authSession?.role === 'teacher' ? 'teacher' : 'student',
+            authSession?.name || firebaseUser.displayName || 'مستخدم'
+          );
+        }
         await setDoc(doc(db, 'users', firebaseUser.uid, 'quranProgress', String(surahNumber)), {
           uid: firebaseUser.uid,
           surahNumber,
@@ -2711,11 +3041,13 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setQuranState(next);
     if (firebaseUser && firebaseUser.emailVerified) {
       try {
-        await ensureUserProfileDocs(
-          firebaseUser,
-          authSession?.role === 'teacher' ? 'teacher' : 'student',
-          authSession?.name || firebaseUser.displayName || 'مستخدم'
-        );
+        if (authSession?.role !== 'admin') {
+          await ensureUserProfileDocs(
+            firebaseUser,
+            authSession?.role === 'teacher' ? 'teacher' : 'student',
+            authSession?.name || firebaseUser.displayName || 'مستخدم'
+          );
+        }
         await setDoc(doc(db, 'users', firebaseUser.uid, 'quranState', 'profile'), {
           uid: firebaseUser.uid,
           lastSurah: Math.max(1, Math.min(114, Math.round(next.lastSurah))),
@@ -2862,11 +3194,13 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (firebaseUser && firebaseUser.emailVerified) {
       try {
-        await ensureUserProfileDocs(
-          firebaseUser,
-          authSession?.role === 'teacher' ? 'teacher' : 'student',
-          authSession?.name || firebaseUser.displayName || 'مستخدم'
-        );
+        if (authSession?.role !== 'admin') {
+          await ensureUserProfileDocs(
+            firebaseUser,
+            authSession?.role === 'teacher' ? 'teacher' : 'student',
+            authSession?.name || firebaseUser.displayName || 'مستخدم'
+          );
+        }
         await setDoc(doc(db, 'users', firebaseUser.uid, 'quranBookmarks', bookmarkId), {
           uid: firebaseUser.uid,
           surahNumber: payload.surahNumber,
@@ -2941,11 +3275,13 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (firebaseUser && firebaseUser.emailVerified) {
       try {
-        await ensureUserProfileDocs(
-          firebaseUser,
-          authSession?.role === 'teacher' ? 'teacher' : 'student',
-          authSession?.name || firebaseUser.displayName || 'مستخدم'
-        );
+        if (authSession?.role !== 'admin') {
+          await ensureUserProfileDocs(
+            firebaseUser,
+            authSession?.role === 'teacher' ? 'teacher' : 'student',
+            authSession?.name || firebaseUser.displayName || 'مستخدم'
+          );
+        }
         await setDoc(doc(db, 'users', firebaseUser.uid, 'quranRevisions', revisionId), {
           uid: firebaseUser.uid,
           surahNumber: payload.surahNumber,
@@ -2998,21 +3334,28 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
     const materialId = payload.id ? sanitizeId(payload.id) : `mat_${Date.now()}`;
     const matRef = doc(db, 'courses', payload.courseId, 'materials', materialId);
+    const parsedModule = Number.parseInt(payload.moduleNumber, 10);
+    const lessonOrder =
+      typeof payload.sortOrder === 'number' && payload.sortOrder >= 1
+        ? Math.min(200, Math.round(payload.sortOrder))
+        : Number.isFinite(parsedModule) && parsedModule >= 1
+        ? Math.min(200, parsedModule)
+        : 1;
     try {
-      const existing = await getDoc(matRef);
       const docData: Record<string, unknown> = {
         courseId: payload.courseId,
+        lessonOrder,
         title: clampString(payload.title, 2, 160),
-        moduleNumber: clampString(payload.moduleNumber, 1, 20, '01'),
-        kind: payload.kind,
-        content: clampString(payload.content, 5, 4000),
-        ...(payload.resourceUrl ? { resourceUrl: clampString(payload.resourceUrl, 8, 500) } : {}),
-        sortOrder: typeof payload.sortOrder === 'number' ? Math.max(0, Math.round(payload.sortOrder)) : 1,
+        materialType: payload.kind,
+        summary: clampString(payload.content, 2, 4000),
+        ...(payload.resourceUrl && payload.resourceUrl.trim()
+          ? { resourceUrl: clampString(payload.resourceUrl.trim(), 1, 400) }
+          : {}),
+        published: true,
         updatedByUid: firebaseUser.uid,
         updatedAt: serverTimestamp(),
       };
-      if (!existing.exists()) docData.createdAt = serverTimestamp();
-      await setDoc(matRef, docData, { merge: true });
+      await setDoc(matRef, docData);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `courses/${payload.courseId}/materials/${materialId}`);
     }
@@ -3044,13 +3387,12 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         for (const item of items) {
           batch.set(doc(db, 'courses', cid, 'materials', item.id), {
             courseId: cid,
-            title: item.title,
-            moduleNumber: item.moduleNumber,
-            kind: item.kind,
-            content: item.content,
-            sortOrder: item.sortOrder,
+            lessonOrder: Math.max(1, Math.min(200, Math.round(item.sortOrder || 1))),
+            title: clampString(item.title, 2, 160),
+            materialType: item.kind,
+            summary: clampString(item.content, 2, 4000),
+            published: true,
             updatedByUid: firebaseUser.uid,
-            createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
           count += 1;
@@ -3121,6 +3463,12 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         refreshAuthUser,
         saveStudentProfile,
         logout,
+        adminAccountModalOpen,
+        openAdminAccountModal,
+        closeAdminAccountModal,
+        fetchManagedAccounts,
+        createManagedAccount,
+        updateManagedAccount,
         coursesCatalog,
         enrollments,
         courseAccessGrants,
@@ -3131,9 +3479,11 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         payments,
         auditLogs,
         inquiries,
+        notifications,
+        markNotificationRead,
+        markAllNotificationsRead,
         surahProgress,
         submitEnrollment,
-        submitTeacherApplication,
         updateTeacherAvailability,
         assignTeacherAndSchedule,
         activateCourseSubscription,

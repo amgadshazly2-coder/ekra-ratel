@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Lock, X } from 'lucide-react';
 import { useAcademy } from '../context/AcademyContext';
 import { CourseId } from '../types/academy';
+import { getFriendlyErrorMessage } from '../lib/firebase';
 
 export const EnrollmentDrawer: React.FC = () => {
   const {
@@ -50,11 +51,11 @@ export const EnrollmentDrawer: React.FC = () => {
     setError('');
     setSubmitting(true);
     try {
-      const session = await signInWithGoogle('student');
+      const session = await signInWithGoogle();
       setStudentName(session.name);
       setStudentEmail(session.email);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول عبر Google.');
+      setError(getFriendlyErrorMessage(err, 'تعذر تسجيل الدخول عبر Google.'));
     } finally {
       setSubmitting(false);
     }
@@ -85,7 +86,7 @@ export const EnrollmentDrawer: React.FC = () => {
       });
       setSubmitted(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر إرسال طلب الالتحاق.');
+      setError(getFriendlyErrorMessage(err, 'تعذر إرسال طلب الالتحاق.'));
     } finally {
       setSubmitting(false);
     }
@@ -171,7 +172,7 @@ export const EnrollmentDrawer: React.FC = () => {
                   type="button"
                   onClick={() => {
                     closeEnrollmentDrawer();
-                    navigate('student-auth');
+                    navigate('auth');
                   }}
                   className="px-5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] text-[#18201C] text-sm font-medium rounded-lg hover:bg-[#F3EDE0] cursor-pointer"
                 >
@@ -192,7 +193,7 @@ export const EnrollmentDrawer: React.FC = () => {
                 type="button"
                 onClick={() => {
                   closeEnrollmentDrawer();
-                  navigate('student-auth');
+                  navigate('auth');
                 }}
                 className="px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
               >
@@ -207,6 +208,16 @@ export const EnrollmentDrawer: React.FC = () => {
               </h3>
               <p className="text-sm text-[#4B5851] leading-7 max-w-md mx-auto">
                 لا يمكن إرسال طلبات التحاق جديدة أثناء إيقاف الحساب. يرجى التواصل مع إدارة الأكاديمية.
+              </p>
+            </div>
+          ) : auth?.role === 'teacher' ? (
+            <div className="py-6 text-center space-y-4">
+              <Lock className="w-10 h-10 text-[#B88E44] mx-auto" />
+              <h3 className="font-display text-2xl font-bold text-[#18201C]">
+                الحساب مسجل بصفة معلم
+              </h3>
+              <p className="text-sm text-[#4B5851] leading-7 max-w-md mx-auto">
+                لا يمكن إرسال طلبات التحاق طلابية من حساب المعلم. يرجى تسجيل الخروج واستخدام حساب طالب.
               </p>
             </div>
           ) : (

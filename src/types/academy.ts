@@ -3,8 +3,8 @@ export type PageRoute =
   | 'about'
   | 'courses'
   | 'course-detail'
-  | 'student-auth'
-  | 'teacher-auth'
+  | 'auth'
+  | 'register'
   | 'student-dashboard'
   | 'teacher-dashboard'
   | 'admin-dashboard'
@@ -60,7 +60,7 @@ export interface RoleJourney {
 export interface UserProfileRecord {
   uid: string;
   displayName: string;
-  role: 'student' | 'teacher';
+  role: UserRole;
   accountStatus: AccountStatus;
   createdAt?: string;
   updatedAt?: string;
@@ -142,15 +142,15 @@ export interface CourseAccessGrant {
   courseId: CourseId;
   enrollmentId: string;
   assignedTeacherId?: string;
+  assignedTeacherName?: string;
   status: CourseAccessStatus;
   paymentStatus: PaymentStatus;
-  totalLessons: number;
+  totalLessonsAllocated: number;
   lessonsCompleted: number;
   remainingLessons: number;
   startsAt?: string;
   expiresAt?: string;
   updatedByUid: string;
-  createdAt?: string;
   updatedAt?: string;
 }
 
@@ -168,6 +168,29 @@ export interface CourseRestrictedMaterial {
   updatedByUid: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export type AcademyNotificationType =
+  | 'teacher_application'
+  | 'enrollment_request'
+  | 'teacher_approved'
+  | 'teacher_rejected'
+  | 'enrollment_approved'
+  | 'payment_verified'
+  | 'system';
+
+export interface AcademyNotification {
+  id: string;
+  recipientRole: UserRole;
+  recipientUid: string;
+  type: AcademyNotificationType;
+  title: string;
+  message: string;
+  relatedCollection: string;
+  relatedId: string;
+  actorUid: string;
+  read: boolean;
+  createdAt: string;
 }
 
 export type LessonType = 'one_to_one' | 'group';
@@ -408,3 +431,57 @@ export interface AuthSession {
   emailVerified: boolean;
   accountStatus: AccountStatus;
 }
+
+export interface ManagedAccountRecord {
+  uid: string;
+  displayName: string;
+  email: string;
+  phone: string;
+  role: UserRole;
+  claimRole: UserRole | null;
+  accountStatus: AccountStatus;
+  emailVerified: boolean;
+  disabled: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  teacherProfile?: {
+    qualifications: string;
+    experienceSummary: string;
+    specialties: CourseId[];
+    weeklyHours: string;
+    availabilityWindows: string[];
+    recitationNote: string;
+    status: TeacherApplicationStatus;
+  } | null;
+}
+
+export interface CreateManagedAccountPayload {
+  fullName: string;
+  email: string;
+  password: string;
+  confirmPassword: string;
+  role: 'teacher' | 'admin';
+  requiresApproval?: boolean;
+  phone?: string;
+  qualifications?: string;
+  specialties?: CourseId[];
+  experienceSummary?: string;
+  weeklyHours?: string;
+  availabilityWindows?: string[];
+  recitationNote?: string;
+}
+
+export interface UpdateManagedAccountPayload {
+  accountStatus?: AccountStatus;
+  role?: UserRole;
+  fullName?: string;
+  phone?: string;
+  qualifications?: string;
+  specialties?: CourseId[];
+  experienceSummary?: string;
+  weeklyHours?: string;
+  availabilityWindows?: string[];
+  recitationNote?: string;
+  teacherStatus?: TeacherApplicationStatus;
+}
+

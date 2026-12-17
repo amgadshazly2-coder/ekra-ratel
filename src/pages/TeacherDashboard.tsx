@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bell,
   BookOpen,
   Calendar,
   CheckCircle2,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useAcademy } from '../context/AcademyContext';
 import { ProtectedRouteGate } from '../components/ProtectedRouteGate';
+import { getFriendlyErrorMessage } from '../lib/firebase';
 import {
   AttendanceStatus,
   CourseId,
@@ -30,6 +32,8 @@ export const TeacherDashboard: React.FC = () => {
     courseMaterials,
     enrollments,
     sessions,
+    notifications,
+    markNotificationRead,
     updateTeacherAvailability,
     scheduleLessonForEnrollment,
     completeSessionWithNote,
@@ -59,6 +63,7 @@ export const TeacherDashboard: React.FC = () => {
   const [schedTime, setSchedTime] = useState('7:00 مساءً بتوقيت القاهرة');
 
   const [notice, setNotice] = useState('');
+  const [actionError, setActionError] = useState('');
 
   // Course materials publisher for approved teacher specialties
   const [matCourseId, setMatCourseId] = useState<CourseId>('noor-albayan');
@@ -101,25 +106,35 @@ export const TeacherDashboard: React.FC = () => {
   const handleSaveEvaluation = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSession) return;
-    await completeSessionWithNote(
-      selectedSession.id,
-      attendanceStatus,
-      tajweedNote.trim() || 'أداء منضبط مع الالتزام بالمخارج.',
-      nextAssignment.trim() || 'مراجعة المقطع المقرر قبل الحصة القادمة.',
-      evaluationScore
-    );
-    setNotice('تم تسجيل الحضور والتقييم وتحديث رصيد الحصص المتبقية للطالب.');
-    setSelectedSession(null);
+    setActionError('');
+    try {
+      await completeSessionWithNote(
+        selectedSession.id,
+        attendanceStatus,
+        tajweedNote.trim() || 'أداء منضبط مع الالتزام بالمخارج.',
+        nextAssignment.trim() || 'مراجعة المقطع المقرر قبل الحصة القادمة.',
+        evaluationScore
+      );
+      setNotice('تم تسجيل الحضور والتقييم وتحديث رصيد الحصص المتبقية للطالب.');
+      setSelectedSession(null);
+    } catch (err) {
+      setActionError(getFriendlyErrorMessage(err, 'تعذر حفظ تقييم الحصة.'));
+    }
   };
 
   const handleSaveAvailability = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateTeacherAvailability(
-      availabilityWindows.length > 0 ? availabilityWindows : ['المساء (6:00 - 10:00)'],
-      weeklyHours,
-      recitationNote
-    );
-    setNotice('تم تحديث أوقات التفرغ في قاعدة البيانات.');
+    setActionError('');
+    try {
+      await updateTeacherAvailability(
+        availabilityWindows.length > 0 ? availabilityWindows : ['المساء (6:00 - 10:00)'],
+        weeklyHours,
+        recitationNote
+      );
+      setNotice('تم تحديث أوقات التفرغ في قاعدة البيانات.');
+    } catch (err) {
+      setActionError(getFriendlyErrorMessage(err, 'تعذر حفظ أوقات التفرغ.'));
+    }
   };
 
   const handleScheduleLesson = async (e: React.FormEvent) => {
@@ -136,18 +151,23 @@ export const TeacherDashboard: React.FC = () => {
         ? `${enr.studentName} + ${extraNames.length} طلاب`
         : enr.studentName;
 
-    await scheduleLessonForEnrollment({
-      enrollmentId: enr.id,
-      lessonTitle: schedTitle.trim() || 'حصة تلاوة ومراجعة',
-      lessonNumber: enr.lessonsCompleted + 1,
-      dateLabel: schedDate.trim(),
-      timeLabel: schedTime.trim(),
-      lessonType: schedLessonType,
-      extraStudentIds: schedLessonType === 'group' ? schedExtraStudentIds : [],
-      combinedStudentLabel: combinedLabel,
-    });
-    setSchedExtraStudentIds([]);
-    setNotice(`تمت جدولة الحصة (${schedLessonType === 'group' ? 'جماعية' : 'فردية'}) مع غرفة فيديو Agora للطالب ${combinedLabel}.`);
+    setActionError('');
+    try {
+      await scheduleLessonForEnrollment({
+        enrollmentId: enr.id,
+        lessonTitle: schedTitle.trim() || 'حصة تلاوة ومراجعة',
+        lessonNumber: enr.lessonsCompleted + 1,
+        dateLabel: schedDate.trim(),
+        timeLabel: schedTime.trim(),
+        lessonType: schedLessonType,
+        extraStudentIds: schedLessonType === 'group' ? schedExtraStudentIds : [],
+        combinedStudentLabel: combinedLabel,
+      });
+      setSchedExtraStudentIds([]);
+      setNotice(`تمت جدولة الحصة (${schedLessonType === 'group' ? 'جماعية' : 'فردية'}) مع غرفة فيديو Agora للطالب ${combinedLabel}.`);
+    } catch (err) {
+      setActionError(getFriendlyErrorMessage(err, 'تعذر جدولة الحصة.'));
+    }
   };
 
   return (
@@ -204,17 +224,17 @@ export const TeacherDashboard: React.FC = () => {
           {!myTeacherApp ? (
             <div className="p-8 bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl text-center space-y-4">
               <h2 className="font-display text-2xl font-bold text-[#18201C]">
-                لم تكتمل استمارة المعلم بعد
+                ملف المعلم بانتظار استكمال الإدارة
               </h2>
               <p className="text-sm text-[#4B5851] max-w-md mx-auto">
-                يرجى تقديم مؤهلاتك وخبراتك والتخصصات وساعات التفرغ ليتمكن المشرف من مراجعة طلبك واعتماد حسابك.
+                حسابات المعلمين تُدار وتُفعَّل عبر إدارة الأكاديمية. يرجى التواصل مع المشرف الأكاديمي لاستكمال التخصصات والموافقة على التفعيل.
               </p>
               <button
                 type="button"
-                onClick={() => navigate('teacher-auth')}
+                onClick={() => navigate('contact')}
                 className="px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
               >
-                تعبئة استمارة المعلم الآن
+                التواصل مع إدارة الأكاديمية
               </button>
             </div>
           ) : (
@@ -225,10 +245,40 @@ export const TeacherDashboard: React.FC = () => {
                 </div>
               )}
 
+              {notifications.some((n) => !n.read) && (
+                <div className="p-4 bg-[#FFFDF9] border border-[#B88E44] rounded-2xl space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#0D4A38]">
+                    <Bell className="w-4 h-4 text-[#B88E44]" />
+                    <span>إشعارات الإدارة</span>
+                  </div>
+                  {notifications
+                    .filter((n) => !n.read)
+                    .slice(0, 3)
+                    .map((n) => (
+                      <div key={n.id} className="flex items-center justify-between gap-3 text-xs">
+                        <span className="text-[#18201C]">{n.title}: {n.message}</span>
+                        <button
+                          type="button"
+                          onClick={() => void markNotificationRead(n.id)}
+                          className="text-[#0D4A38] font-semibold underline shrink-0 cursor-pointer"
+                        >
+                          تمت القراءة
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              )}
+
               {notice && (
                 <div className="p-4 bg-[#FAF7F0] border border-[#0D4A38]/40 rounded-xl flex items-center gap-2 text-sm text-[#0D4A38] font-medium">
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
                   <span>{notice}</span>
+                </div>
+              )}
+
+              {actionError && (
+                <div className="p-4 bg-[#FFFDF9] border border-[#8F2D2D] rounded-xl text-sm text-[#8F2D2D] font-medium">
+                  {actionError}
                 </div>
               )}
 
@@ -634,6 +684,7 @@ export const TeacherDashboard: React.FC = () => {
                       onSubmit={async (e) => {
                         e.preventDefault();
                         if (!matTitle.trim() || !matContent.trim()) return;
+                        setActionError('');
                         setSavingMat(true);
                         try {
                           await saveCourseMaterial({
@@ -646,6 +697,8 @@ export const TeacherDashboard: React.FC = () => {
                           setMatTitle('');
                           setMatContent('');
                           setNotice('تم نشر المادة التعليمية المحمية لطلاب هذه الدورة.');
+                        } catch (err) {
+                          setActionError(getFriendlyErrorMessage(err, 'تعذر نشر المادة التعليمية.'));
                         } finally {
                           setSavingMat(false);
                         }

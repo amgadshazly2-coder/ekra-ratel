@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bell,
   BookOpen,
   Calendar,
   CheckCircle2,
@@ -18,6 +19,7 @@ import { QURAN_SURAH_META, QURAN_TOTAL_AYAHS, QURAN_TOTAL_SURAHS } from '../data
 import { computeQuranStats, toArabicIndic } from '../lib/quranClient';
 import { isCourseAccessCurrentlyValid, useAcademy } from '../context/AcademyContext';
 import { ProtectedRouteGate } from '../components/ProtectedRouteGate';
+import { getFriendlyErrorMessage } from '../lib/firebase';
 import { CourseId, CourseMaterialKind, EnrollmentStatus } from '../types/academy';
 
 const STATUS_LABELS: Record<EnrollmentStatus, string> = {
@@ -45,6 +47,8 @@ export const StudentDashboard: React.FC = () => {
     courseMaterials,
     sessions,
     payments,
+    notifications,
+    markNotificationRead,
     surahProgress,
     quranState,
     quranBookmarks,
@@ -66,6 +70,7 @@ export const StudentDashboard: React.FC = () => {
   const [ageGroup, setAgeGroup] = useState('ناشئ (11 - 17 سنة)');
   const [learningLevel, setLearningLevel] = useState('');
   const [profileSaved, setProfileSaved] = useState('');
+  const [profileError, setProfileError] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
   useEffect(() => {
@@ -138,6 +143,7 @@ export const StudentDashboard: React.FC = () => {
     e.preventDefault();
     setSavingProfile(true);
     setProfileSaved('');
+    setProfileError('');
     try {
       await saveStudentProfile({
         displayName: displayName.trim() || auth?.name || 'طالب',
@@ -146,6 +152,8 @@ export const StudentDashboard: React.FC = () => {
         learningLevel: learningLevel.trim(),
       });
       setProfileSaved('تم حفظ بياناتك الشخصية ومستواك التعليمي في قاعدة البيانات.');
+    } catch (err) {
+      setProfileError(getFriendlyErrorMessage(err, 'تعذر حفظ البيانات الشخصية.'));
     } finally {
       setSavingProfile(false);
     }
@@ -220,6 +228,30 @@ export const StudentDashboard: React.FC = () => {
 
             {/* Main Workspace */}
             <div className="lg:col-span-9 space-y-6">
+              {notifications.some((n) => !n.read) && (
+                <div className="p-4 bg-[#FFFDF9] border border-[#0D4A38]/40 rounded-2xl space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#0D4A38]">
+                    <Bell className="w-4 h-4 text-[#B88E44]" />
+                    <span>إشعارات الأكاديمية</span>
+                  </div>
+                  {notifications
+                    .filter((n) => !n.read)
+                    .slice(0, 3)
+                    .map((n) => (
+                      <div key={n.id} className="flex items-center justify-between gap-3 text-xs">
+                        <span className="text-[#18201C]">{n.title} — {n.message}</span>
+                        <button
+                          type="button"
+                          onClick={() => void markNotificationRead(n.id)}
+                          className="text-[#0D4A38] font-semibold underline shrink-0 cursor-pointer"
+                        >
+                          تمت القراءة
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              )}
+
               {auth?.accountStatus === 'pending' && (
                 <div className="p-4 bg-[#F3EDE0] border border-[#B88E44] rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm">
                   <div className="flex items-start gap-3">
@@ -761,6 +793,7 @@ export const StudentDashboard: React.FC = () => {
                       />
                     </div>
                     {profileSaved && <p className="text-sm text-[#0D4A38] font-medium">{profileSaved}</p>}
+                    {profileError && <p className="text-sm text-[#8F2D2D] font-medium">{profileError}</p>}
                     <button
                       type="submit"
                       disabled={savingProfile}

@@ -96,7 +96,7 @@ export const Navbar: React.FC = () => {
   };
 
   const getDashboardRoute = (): PageRoute => {
-    if (!auth) return 'student-auth';
+    if (!auth) return 'auth';
     if (auth.role === 'teacher') return 'teacher-dashboard';
     if (auth.role === 'admin') return 'admin-dashboard';
     return 'student-dashboard';
@@ -181,20 +181,20 @@ export const Navbar: React.FC = () => {
                   </div>
                 )}
 
-                <div className="px-3 py-1 text-xs font-medium text-[#4B5851]">بوابات الدخول والتسجيل</div>
+                <div className="px-3 py-1 text-xs font-medium text-[#4B5851]">الحساب والتسجيل</div>
                 <button
                   type="button"
-                  onClick={() => handleRouteNav('student-auth')}
+                  onClick={() => handleRouteNav('auth')}
                   className="w-full text-right px-4 py-2 text-sm text-[#18201C] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
                 >
-                  بوابة الطالب (تسجيل / دخول)
+                  تسجيل الدخول الموحد
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleRouteNav('teacher-auth')}
+                  onClick={() => handleRouteNav('register')}
                   className="w-full text-right px-4 py-2 text-sm text-[#18201C] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
                 >
-                  بوابة المعلم (تقديم / دخول)
+                  تسجيل طالب جديد
                 </button>
                 <button
                   type="button"

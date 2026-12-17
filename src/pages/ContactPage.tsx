@@ -119,7 +119,7 @@ export const ContactPage: React.FC = () => {
                   </p>
                   <button
                     type="button"
-                    onClick={() => void signInWithGoogle('student')}
+                    onClick={() => void signInWithGoogle()}
                     className="px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
                   >
                     تسجيل الدخول بحساب Google للمراسلة

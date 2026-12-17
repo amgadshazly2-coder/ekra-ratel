@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import { AcademyProvider, useAcademy } from './context/AcademyContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar } from './components/Navbar';
@@ -11,19 +11,78 @@ import { Footer } from './components/Footer';
 import { WhatsAppFloat } from './components/WhatsAppFloat';
 import { EnrollmentDrawer } from './components/EnrollmentDrawer';
 import { AgoraClassroomModal } from './components/AgoraClassroomModal';
+import { AdminAccountManagerModal } from './components/AdminAccountManagerModal';
 import { HomePage } from './pages/HomePage';
 import { AboutPage } from './pages/AboutPage';
 import { CoursesPage, CourseDetailPage } from './pages/CoursesPage';
-import { StudentAuthPage } from './pages/StudentAuthPage';
-import { TeacherAuthPage } from './pages/TeacherAuthPage';
+import { AuthPage } from './pages/AuthPage';
 import { StudentDashboard } from './pages/StudentDashboard';
 import { TeacherDashboard } from './pages/TeacherDashboard';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { QuranReaderPage } from './pages/QuranReaderPage';
 import { ContactPage } from './pages/ContactPage';
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'OPTION') {
+    return true;
+  }
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest('[contenteditable="true"]'));
+}
+
 const AppShell: React.FC = () => {
-  const { route, activeClassroomLesson } = useAcademy();
+  const {
+    route,
+    activeClassroomLesson,
+    auth,
+    firebaseUser,
+    adminAccountModalOpen,
+    openAdminAccountModal,
+    closeAdminAccountModal,
+  } = useAcademy();
+
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'F8' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) {
+        return;
+      }
+
+      // Never trigger F8 while typing inside any input, textarea, select, or contentEditable element
+      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+        return;
+      }
+
+      // Strictly do nothing if visitor, student, teacher, unverified, or suspended
+      const isAuthorizedAdmin = Boolean(
+        firebaseUser?.emailVerified &&
+          auth?.role === 'admin' &&
+          auth?.accountStatus === 'approved'
+      );
+      if (!isAuthorizedAdmin) {
+        return;
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+      if (adminAccountModalOpen) {
+        closeAdminAccountModal();
+      } else {
+        openAdminAccountModal();
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [
+    adminAccountModalOpen,
+    auth?.accountStatus,
+    auth?.role,
+    closeAdminAccountModal,
+    firebaseUser?.emailVerified,
+    openAdminAccountModal,
+  ]);
 
   const renderPage = () => {
     switch (route) {
@@ -35,10 +94,10 @@ const AppShell: React.FC = () => {
         return <CoursesPage />;
       case 'course-detail':
         return <CourseDetailPage />;
-      case 'student-auth':
-        return <StudentAuthPage />;
-      case 'teacher-auth':
-        return <TeacherAuthPage />;
+      case 'auth':
+        return <AuthPage initialView="login" />;
+      case 'register':
+        return <AuthPage initialView="register" />;
       case 'student-dashboard':
         return <StudentDashboard />;
       case 'teacher-dashboard':
@@ -61,6 +120,7 @@ const AppShell: React.FC = () => {
       <Footer />
       <WhatsAppFloat />
       <EnrollmentDrawer />
+      <AdminAccountManagerModal />
       {activeClassroomLesson && <AgoraClassroomModal />}
     </div>
   );

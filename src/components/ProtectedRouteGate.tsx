@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Lock, MailCheck, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useAcademy } from '../context/AcademyContext';
 import { UserRole } from '../types/academy';
+import { getFriendlyErrorMessage } from '../lib/firebase';
 
 interface ProtectedRouteGateProps {
   allowedRoles: UserRole[];
@@ -34,7 +35,6 @@ export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
   }
 
   if (!firebaseUser || !auth) {
-    const isTeacherRoute = allowedRoles.includes('teacher') && !allowedRoles.includes('student');
     return (
       <div className="py-16 px-5">
         <div className="max-w-lg mx-auto bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-8 text-center space-y-5">
@@ -45,14 +45,18 @@ export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
           <p className="text-sm leading-7 text-[#4B5851]">
             لحماية بيانات الطلاب والمعلمين وسجلات الحصص، يرجى تسجيل الدخول بحسابك المصرح به أولاً.
           </p>
+          {notice && <p className="text-xs font-medium text-[#8F2D2D] leading-6">{notice}</p>}
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             <button
               type="button"
               disabled={busy}
               onClick={async () => {
                 setBusy(true);
+                setNotice('');
                 try {
-                  await signInWithGoogle(isTeacherRoute ? 'teacher' : 'student');
+                  await signInWithGoogle();
+                } catch (err) {
+                  setNotice(getFriendlyErrorMessage(err, 'تعذر تسجيل الدخول عبر Google.'));
                 } finally {
                   setBusy(false);
                 }
@@ -63,10 +67,10 @@ export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => navigate(isTeacherRoute ? 'teacher-auth' : 'student-auth')}
+              onClick={() => navigate('auth')}
               className="px-5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] text-[#18201C] text-sm font-medium rounded-lg hover:bg-[#F3EDE0] cursor-pointer"
             >
-              صفحة التسجيل والدخول
+              صفحة تسجيل الدخول الموحدة
             </button>
           </div>
         </div>
@@ -92,9 +96,14 @@ export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
               disabled={busy}
               onClick={async () => {
                 setBusy(true);
-                await refreshAuthUser();
-                setNotice('تم تحديث حالة الحساب.');
-                setBusy(false);
+                try {
+                  await refreshAuthUser();
+                  setNotice('تم تحديث حالة الحساب.');
+                } catch (err) {
+                  setNotice(getFriendlyErrorMessage(err, 'تعذر تحديث حالة الحساب.'));
+                } finally {
+                  setBusy(false);
+                }
               }}
               className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
             >
@@ -106,9 +115,14 @@ export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
               disabled={busy}
               onClick={async () => {
                 setBusy(true);
-                await resendVerificationEmail();
-                setNotice('أُعيد إرسال رابط التفعيل إلى بريدك.');
-                setBusy(false);
+                try {
+                  await resendVerificationEmail();
+                  setNotice('أُعيد إرسال رابط التفعيل إلى بريدك.');
+                } catch (err) {
+                  setNotice(getFriendlyErrorMessage(err, 'تعذر إعادة إرسال رابط التفعيل.'));
+                } finally {
+                  setBusy(false);
+                }
               }}
               className="px-4 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] text-sm font-medium rounded-lg hover:bg-[#F3EDE0] cursor-pointer"
             >

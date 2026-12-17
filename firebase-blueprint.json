@@ -2,12 +2,12 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Core user profile and RBAC state for students and teachers (admins are tracked separately in /admins).",
+      "description": "Core user profile and RBAC state for students, teachers, and admins.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
-        "role": { "type": "string", "enum": ["student", "teacher"] },
+        "role": { "type": "string", "enum": ["student", "teacher", "admin"] },
         "accountStatus": { "type": "string", "enum": ["pending", "approved", "suspended"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -63,8 +63,8 @@
         "courseId": { "type": "string", "enum": ["noor-albayan", "tuhfat-alatfal", "tajweed-correction"] },
         "lessonOrder": { "type": "number" },
         "title": { "type": "string", "minLength": 2, "maxLength": 160 },
-        "materialType": { "type": "string", "enum": ["lesson_guide", "audio_drill", "assignment", "quran_track"] },
-        "summary": { "type": "string", "minLength": 2, "maxLength": 1500 },
+        "materialType": { "type": "string", "enum": ["lesson_guide", "pdf_resource", "audio_drill", "assignment", "quran_track"] },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 4000 },
         "resourceUrl": { "type": "string", "maxLength": 400 },
         "quranSurahNumber": { "type": "number" },
         "quranFromAyah": { "type": "number" },
@@ -421,6 +421,24 @@
         "reviewedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "surahNumber", "fromAyah", "toAyah", "quality", "reviewedAt"]
+    },
+    "AcademyNotification": {
+      "title": "AcademyNotification",
+      "description": "Role-scoped operational notification for admin reviews, teacher approvals, and enrollment updates.",
+      "type": "object",
+      "properties": {
+        "recipientRole": { "type": "string", "enum": ["admin", "teacher", "student"] },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["teacher_application", "enrollment_request", "teacher_approved", "teacher_rejected", "enrollment_approved", "payment_verified", "system"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "relatedCollection": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "relatedId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientRole", "recipientUid", "type", "title", "message", "relatedCollection", "relatedId", "actorUid", "read", "createdAt"]
     }
   },
   "firestore": {
@@ -499,6 +517,10 @@
     "/inquiries/{inquiryId}": {
       "schema": { "$ref": "#/entities/ContactInquiry" },
       "description": "Contact inquiries submitted to academy administration."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AcademyNotification" },
+      "description": "Role-scoped operational notifications for administrators, teachers, and students."
     }
   }
 }
