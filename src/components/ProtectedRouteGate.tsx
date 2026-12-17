@@ -18,6 +18,7 @@ export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
     firebaseUser,
     auth,
     navigate,
+    focusHomepageLogin,
     signInWithGoogle,
     resendVerificationEmail,
     refreshAuthUser,
@@ -67,10 +68,10 @@ export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => navigate('auth')}
+              onClick={focusHomepageLogin}
               className="px-5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] text-[#18201C] text-sm font-medium rounded-lg hover:bg-[#F3EDE0] cursor-pointer"
             >
-              صفحة تسجيل الدخول الموحدة
+              تسجيل الدخول عبر الصفحة الرئيسية
             </button>
           </div>
         </div>
@@ -150,11 +151,19 @@ export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
 
   if (!allowedRoles.includes(auth.role)) {
     const ownDashboard =
-      auth.role === 'admin'
+      auth.role === 'admin' || auth.role === 'manager'
         ? 'admin-dashboard'
         : auth.role === 'teacher'
         ? 'teacher-dashboard'
         : 'student-dashboard';
+    const roleTitle =
+      auth.role === 'admin'
+        ? 'المدير العام'
+        : auth.role === 'manager'
+        ? 'مدير'
+        : auth.role === 'teacher'
+        ? 'معلم'
+        : 'طالب';
     return (
       <div className="py-16 px-5">
         <div className="max-w-lg mx-auto bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-8 text-center space-y-4">
@@ -163,7 +172,7 @@ export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
             لا تملك صلاحية الوصول إلى هذه اللوحة
           </h1>
           <p className="text-sm text-[#4B5851] leading-7">
-            تم تسجيل دخولك بصفة <strong className="text-[#0D4A38]">{auth.role === 'teacher' ? 'معلم' : 'طالب'}</strong>. يمكنك الانتقال إلى لوحتك المخصصة أدناه.
+            تم تسجيل دخولك بصفة <strong className="text-[#0D4A38]">{roleTitle}</strong>. يمكنك الانتقال إلى لوحتك المخصصة أدناه.
           </p>
           <button
             type="button"

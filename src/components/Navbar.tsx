@@ -5,7 +5,7 @@ import { PageRoute } from '../types/academy';
 import { AcademyArchEmblem } from './GeometricOrnament';
 
 export const Navbar: React.FC = () => {
-  const { route, navigate, auth, logout, registerLogoSecretClick } = useAcademy();
+  const { route, navigate, auth, logout } = useAcademy();
   const [portalMenuOpen, setPortalMenuOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
@@ -96,11 +96,20 @@ export const Navbar: React.FC = () => {
   };
 
   const getDashboardRoute = (): PageRoute => {
-    if (!auth) return 'auth';
+    if (!auth) return 'home';
     if (auth.role === 'teacher') return 'teacher-dashboard';
-    if (auth.role === 'admin') return 'admin-dashboard';
+    if (auth.role === 'admin' || auth.role === 'manager') return 'admin-dashboard';
     return 'student-dashboard';
   };
+
+  const roleLabel =
+    auth?.role === 'admin'
+      ? 'مدير عام'
+      : auth?.role === 'manager'
+      ? 'مدير'
+      : auth?.role === 'teacher'
+      ? 'معلم'
+      : 'طالب';
 
   const headerPositionClass = isHome
     ? scrolled
@@ -114,10 +123,7 @@ export const Navbar: React.FC = () => {
         {/* Right Zone (RTL start): Brand emblem & title matching reference image */}
         <button
           type="button"
-          onClick={() => {
-            registerLogoSecretClick();
-            handleRouteNav('home');
-          }}
+          onClick={() => handleRouteNav('home')}
           className="inline-flex items-center gap-2.5 text-right whitespace-nowrap shrink-0 cursor-pointer touch-manipulation select-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E7C374]"
         >
           <AcademyArchEmblem className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 drop-shadow-md" />
@@ -152,27 +158,25 @@ export const Navbar: React.FC = () => {
           ))}
         </nav>
 
-        {/* Left Zone (RTL end): Gold pill Login / Account button */}
+        {/* Left Zone (RTL end): Account menu shown ONLY when signed in; redundant Login button removed */}
         <div className="flex items-center gap-2.5 shrink-0" ref={menuRef}>
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setPortalMenuOpen((prev) => !prev)}
-              aria-expanded={portalMenuOpen}
-              className="inline-flex items-center gap-2 px-4 sm:px-5 py-2 text-xs sm:text-sm font-bold text-[#14251C] bg-gradient-to-b from-[#F3D68F] to-[#C89942] hover:from-[#F7DF9F] hover:to-[#D5A74E] rounded-full shadow-[0_6px_18px_rgba(212,180,117,0.32)] border border-[#FAE5A8]/60 transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F3D68F]"
-            >
-              <User className="w-4 h-4 shrink-0" />
-              <span>{auth ? 'لوحة الحساب' : 'تسجيل الدخول'}</span>
-              <ChevronDown className="w-3.5 h-3.5 opacity-80" />
-            </button>
+          {auth && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setPortalMenuOpen((prev) => !prev)}
+                aria-expanded={portalMenuOpen}
+                className="inline-flex items-center gap-2 px-4 sm:px-5 py-2 text-xs sm:text-sm font-bold text-[#14251C] bg-gradient-to-b from-[#F3D68F] to-[#C89942] hover:from-[#F7DF9F] hover:to-[#D5A74E] rounded-full shadow-[0_6px_18px_rgba(212,180,117,0.32)] border border-[#FAE5A8]/60 transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F3D68F]"
+              >
+                <User className="w-4 h-4 shrink-0" />
+                <span>لوحة الحساب</span>
+                <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+              </button>
 
-            {portalMenuOpen && (
-              <div className="absolute left-0 mt-2.5 w-64 bg-[#FFFDF9] text-[#18201C] border border-[#DFC99B] rounded-2xl shadow-2xl py-2 z-50 text-right">
-                {auth && (
+              {portalMenuOpen && (
+                <div className="absolute left-0 mt-2.5 w-64 bg-[#FFFDF9] text-[#18201C] border border-[#DFC99B] rounded-2xl shadow-2xl py-2 z-50 text-right">
                   <div className="px-4 py-2.5 border-b border-[#E2D9C5] mb-1">
-                    <p className="text-xs text-[#4B5851]">
-                      مسجل الدخول ({auth.role === 'admin' ? 'إدارة' : auth.role === 'teacher' ? 'معلم' : 'طالب'})
-                    </p>
+                    <p className="text-xs text-[#4B5851]">مسجل الدخول ({roleLabel})</p>
                     <p className="text-sm font-semibold text-[#0D4A38] truncate">{auth.name}</p>
                     <button
                       type="button"
@@ -182,75 +186,60 @@ export const Navbar: React.FC = () => {
                       فتح لوحة التحكم
                     </button>
                   </div>
-                )}
 
-                <div className="px-3 py-1 text-xs font-medium text-[#4B5851]">الحساب والتسجيل</div>
-                <button
-                  type="button"
-                  onClick={() => handleRouteNav('auth')}
-                  className="w-full text-right px-4 py-2 text-sm text-[#18201C] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
-                >
-                  تسجيل الدخول الموحد
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleRouteNav('register')}
-                  className="w-full text-right px-4 py-2 text-sm text-[#18201C] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
-                >
-                  تسجيل طالب جديد
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleRouteNav('quran')}
-                  className="w-full text-right px-4 py-2 text-sm text-[#0D4A38] font-semibold hover:bg-[#F3EDE0] transition-colors cursor-pointer"
-                >
-                  المصحف التفاعلي والحفظ
-                </button>
-
-                <div className="my-1.5 border-t border-[#E2D9C5]" />
-                <div className="px-3 py-1 text-xs font-medium text-[#4B5851]">لوحات التحكم المحمية</div>
-                <button
-                  type="button"
-                  onClick={() => handleRouteNav('student-dashboard')}
-                  className="w-full text-right px-4 py-2 text-sm text-[#18201C] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
-                >
-                  لوحة الطالب
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleRouteNav('teacher-dashboard')}
-                  className="w-full text-right px-4 py-2 text-sm text-[#18201C] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
-                >
-                  لوحة المعلم
-                </button>
-                {auth?.role === 'admin' && (
                   <button
                     type="button"
-                    onClick={() => handleRouteNav('admin-dashboard')}
-                    className="w-full text-right px-4 py-2 text-sm text-[#18201C] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
+                    onClick={() => handleRouteNav('quran')}
+                    className="w-full text-right px-4 py-2 text-sm text-[#0D4A38] font-semibold hover:bg-[#F3EDE0] transition-colors cursor-pointer"
                   >
-                    لوحة الإدارة
+                    المصحف التفاعلي والحفظ
                   </button>
-                )}
 
-                {auth && (
-                  <>
-                    <div className="my-1.5 border-t border-[#E2D9C5]" />
+                  {(auth.role === 'student' || auth.role === 'manager' || auth.role === 'admin') && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setPortalMenuOpen(false);
-                        void logout();
-                      }}
-                      className="w-full text-right px-4 py-2 text-sm text-[#8F2D2D] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
+                      onClick={() => handleRouteNav('student-dashboard')}
+                      className="w-full text-right px-4 py-2 text-sm text-[#18201C] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
                     >
-                      تسجيل الخروج
+                      لوحة الطالب
                     </button>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
+                  )}
+
+                  {(auth.role === 'teacher' || auth.role === 'manager' || auth.role === 'admin') && (
+                    <button
+                      type="button"
+                      onClick={() => handleRouteNav('teacher-dashboard')}
+                      className="w-full text-right px-4 py-2 text-sm text-[#18201C] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
+                    >
+                      لوحة المعلم
+                    </button>
+                  )}
+
+                  {(auth.role === 'admin' || auth.role === 'manager') && (
+                    <button
+                      type="button"
+                      onClick={() => handleRouteNav('admin-dashboard')}
+                      className="w-full text-right px-4 py-2 text-sm text-[#18201C] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
+                    >
+                      لوحة الإدارة
+                    </button>
+                  )}
+
+                  <div className="my-1.5 border-t border-[#E2D9C5]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPortalMenuOpen(false);
+                      void logout();
+                    }}
+                    className="w-full text-right px-4 py-2 text-sm text-[#8F2D2D] hover:bg-[#F3EDE0] transition-colors cursor-pointer"
+                  >
+                    تسجيل الخروج
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           <button
             type="button"

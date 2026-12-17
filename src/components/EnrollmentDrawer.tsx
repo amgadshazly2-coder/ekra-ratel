@@ -15,6 +15,7 @@ export const EnrollmentDrawer: React.FC = () => {
     signInWithGoogle,
     submitEnrollment,
     navigate,
+    focusHomepageLogin,
   } = useAcademy();
 
   const [courseId, setCourseId] = useState<CourseId>('noor-albayan');
@@ -172,7 +173,7 @@ export const EnrollmentDrawer: React.FC = () => {
                   type="button"
                   onClick={() => {
                     closeEnrollmentDrawer();
-                    navigate('auth');
+                    focusHomepageLogin();
                   }}
                   className="px-5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] text-[#18201C] text-sm font-medium rounded-lg hover:bg-[#F3EDE0] cursor-pointer"
                 >
@@ -193,7 +194,7 @@ export const EnrollmentDrawer: React.FC = () => {
                 type="button"
                 onClick={() => {
                   closeEnrollmentDrawer();
-                  navigate('auth');
+                  navigate('register');
                 }}
                 className="px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
               >

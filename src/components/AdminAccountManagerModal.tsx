@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Edit3,
   Eye,
   EyeOff,
   KeyRound,
-  Lock,
+  Link2,
+  MailPlus,
   PauseCircle,
   PlayCircle,
   RefreshCw,
@@ -18,10 +21,11 @@ import {
   X,
 } from 'lucide-react';
 import { useAcademy } from '../context/AcademyContext';
-import { AcademyArchEmblem } from './GeometricOrnament';
 import {
   AccountStatus,
   CourseId,
+  InvitationRecord,
+  InvitationStatus,
   ManagedAccountRecord,
   TeacherApplicationStatus,
   UserRole,
@@ -37,7 +41,8 @@ const AVAILABILITY_PRESETS = [
 const ROLE_LABELS: Record<UserRole, string> = {
   student: 'طالب',
   teacher: 'معلم',
-  admin: 'مدير نظام',
+  manager: 'مدير أكاديمية',
+  admin: 'مدير عام النظام',
 };
 
 const STATUS_LABELS: Record<AccountStatus, string> = {
@@ -53,48 +58,55 @@ const TEACHER_STATUS_LABELS: Record<TeacherApplicationStatus, string> = {
   rejected: 'مرفوض',
 };
 
+const INVITE_STATUS_LABELS: Record<InvitationStatus, string> = {
+  pending: 'بانتظار التفعيل',
+  accepted: 'تم التفعيل',
+  revoked: 'ملغاة',
+  expired: 'منتهية الصلاحية',
+};
+
 export const AdminAccountManagerModal: React.FC = () => {
   const {
     auth,
     firebaseUser,
-    secretAdminVerified,
     coursesCatalog,
     adminAccountModalOpen,
     closeAdminAccountModal,
-    loginToSecretAdminPortal,
     fetchManagedAccounts,
     createManagedAccount,
     updateManagedAccount,
     resetManagedAccountPassword,
+    generateManagedAccountSetupLink,
     deleteManagedAccount,
+    fetchInvitations,
+    createInvitation,
+    revokeInvitation,
   } = useAcademy();
 
-  const isAuthorizedAdmin = Boolean(
+  const isAuthorizedStaff = Boolean(
     adminAccountModalOpen &&
-      auth?.role === 'admin' &&
+      (auth?.role === 'admin' || auth?.role === 'manager') &&
       auth.accountStatus === 'approved' &&
-      firebaseUser?.emailVerified &&
-      secretAdminVerified
+      firebaseUser?.emailVerified
   );
 
-  // Phase 1: Secret Admin Login Form State
-  const [adminLoginUser, setAdminLoginUser] = useState('');
-  const [adminLoginPassword, setAdminLoginPassword] = useState('');
-  const [showAdminLoginPassword, setShowAdminLoginPassword] = useState(false);
-  const [adminLoginBusy, setAdminLoginBusy] = useState(false);
-  const [adminLoginError, setAdminLoginError] = useState('');
+  const isSuperAdminCaller = Boolean(auth?.isSuperAdmin);
+  const canManageManagers = Boolean(auth?.isSuperAdmin || auth?.canManageManagers);
 
-  // Phase 2: Account Management Console State
-  const [activeTab, setActiveTab] = useState<'create' | 'manage'>('create');
+  const [activeTab, setActiveTab] = useState<'create' | 'invite' | 'manage'>('create');
 
-  // Create Official Account Form State
+  // Method A: Direct Account Creation Form State
   const [fullName, setFullName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
+  const [provisioningMode, setProvisioningMode] = useState<'direct_password' | 'setup_link'>(
+    'setup_link'
+  );
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPasswords, setShowPasswords] = useState(false);
-  const [accountRole, setAccountRole] = useState<'teacher' | 'admin'>('teacher');
+  const [accountRole, setAccountRole] = useState<'teacher' | 'manager'>('teacher');
+  const [createCanManageManagers, setCreateCanManageManagers] = useState(false);
   const [requiresApproval, setRequiresApproval] = useState(false);
 
   // Teacher-specific fields
@@ -108,8 +120,25 @@ export const AdminAccountManagerModal: React.FC = () => {
   ]);
 
   const [creating, setCreating] = useState(false);
+  const [generatedSetupLink, setGeneratedSetupLink] = useState('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+
+  // Method B: Single-Use Invitation Form & List State
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteFullName, setInviteFullName] = useState('');
+  const [inviteRole, setInviteRole] = useState<'teacher' | 'manager'>('teacher');
+  const [inviteCanManageManagers, setInviteCanManageManagers] = useState(false);
+  const [inviteExpiresInHours, setInviteExpiresInHours] = useState<number>(72);
+  const [invitePhone, setInvitePhone] = useState('');
+  const [inviteQualifications, setInviteQualifications] = useState('');
+  const [inviteSpecialties, setInviteSpecialties] = useState<CourseId[]>(['noor-albayan']);
+  const [creatingInvite, setCreatingInvite] = useState(false);
+  const [createdActivationUrl, setCreatedActivationUrl] = useState('');
+  const [invitations, setInvitations] = useState<InvitationRecord[]>([]);
+  const [loadingInvitations, setLoadingInvitations] = useState(false);
+  const [revokingInviteId, setRevokingInviteId] = useState<string | null>(null);
 
   // Account Management Tab State
   const [accounts, setAccounts] = useState<ManagedAccountRecord[]>([]);
@@ -127,6 +156,7 @@ export const AdminAccountManagerModal: React.FC = () => {
   const [editEmail, setEditEmail] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editRole, setEditRole] = useState<UserRole>('teacher');
+  const [editCanManageManagers, setEditCanManageManagers] = useState(false);
   const [editQualifications, setEditQualifications] = useState('');
   const [editExperience, setEditExperience] = useState('');
   const [editSpecialties, setEditSpecialties] = useState<CourseId[]>(['noor-albayan']);
@@ -144,7 +174,7 @@ export const AdminAccountManagerModal: React.FC = () => {
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
 
   const loadAccounts = useCallback(async () => {
-    if (!isAuthorizedAdmin) return;
+    if (!isAuthorizedStaff) return;
     setLoadingAccounts(true);
     setError('');
     try {
@@ -160,13 +190,28 @@ export const AdminAccountManagerModal: React.FC = () => {
     } finally {
       setLoadingAccounts(false);
     }
-  }, [fetchManagedAccounts, isAuthorizedAdmin]);
+  }, [fetchManagedAccounts, isAuthorizedStaff]);
+
+  const loadInvitations = useCallback(async () => {
+    if (!isAuthorizedStaff) return;
+    setLoadingInvitations(true);
+    setError('');
+    try {
+      const list = await fetchInvitations();
+      setInvitations(list);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تحميل قائمة الدعوات.');
+    } finally {
+      setLoadingInvitations(false);
+    }
+  }, [fetchInvitations, isAuthorizedStaff]);
 
   useEffect(() => {
-    if (isAuthorizedAdmin) {
+    if (isAuthorizedStaff) {
       void loadAccounts();
+      void loadInvitations();
     }
-  }, [isAuthorizedAdmin, loadAccounts]);
+  }, [isAuthorizedStaff, loadAccounts, loadInvitations]);
 
   useEffect(() => {
     if (!adminAccountModalOpen) return;
@@ -184,7 +229,7 @@ export const AdminAccountManagerModal: React.FC = () => {
     const q = searchQuery.trim().toLowerCase();
     return accounts.filter((acc) => {
       if (roleFilter === 'staff') {
-        if (acc.role !== 'admin' && acc.role !== 'teacher') return false;
+        if (acc.role !== 'admin' && acc.role !== 'manager' && acc.role !== 'teacher') return false;
       } else if (roleFilter !== 'all' && acc.role !== roleFilter) {
         return false;
       }
@@ -200,147 +245,37 @@ export const AdminAccountManagerModal: React.FC = () => {
     });
   }, [accounts, roleFilter, searchQuery, statusFilter]);
 
-  if (!adminAccountModalOpen) return null;
+  if (!isAuthorizedStaff) return null;
 
-  // Phase 1: Secret Admin Login Dialog
-  if (!isAuthorizedAdmin) {
-    const handleSecretAdminLogin = async (e: React.FormEvent) => {
-      e.preventDefault();
-      setAdminLoginError('');
-      if (!adminLoginUser.trim() || !adminLoginPassword) {
-        setAdminLoginError('يرجى إدخال اسم المستخدم وكلمة المرور.');
-        return;
-      }
-      setAdminLoginBusy(true);
-      try {
-        await loginToSecretAdminPortal(adminLoginUser.trim(), adminLoginPassword);
-        setAdminLoginPassword('');
-        setAdminLoginUser('');
-      } catch (err) {
-        setAdminLoginError(
-          err instanceof Error ? err.message : 'تعذر التحقق من صلاحيات المدير لهذا الحساب.'
-        );
-      } finally {
-        setAdminLoginBusy(false);
-      }
-    };
+  const copyLink = async (value: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 2500);
+    } catch {
+      setError('تعذر النسخ التلقائي للحافظة؛ يرجى نسخ الرابط يدوياً.');
+    }
+  };
 
-    return (
-      <div
-        dir="rtl"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="secret-admin-login-title"
-        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#071D15]/80 backdrop-blur-sm overflow-y-auto"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) closeAdminAccountModal();
-        }}
-      >
-        <div className="relative w-full max-w-md bg-[#FBF6EC] border border-[#DFC99B] rounded-2xl shadow-2xl overflow-hidden my-auto">
-          <div className="px-6 py-5 bg-[#0D4A38] text-[#FAF7F0] flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <AcademyArchEmblem className="w-10 h-10 shrink-0" />
-              <div>
-                <p className="text-[11px] font-medium text-[#E4C788]">بوابة التحقق الإداري</p>
-                <h2 id="secret-admin-login-title" className="font-display text-xl font-bold">
-                  تسجيل دخول الإدارة
-                </h2>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={closeAdminAccountModal}
-              aria-label="إغلاق"
-              className="p-2 rounded-lg text-[#FAF7F0]/80 hover:text-[#FAF7F0] hover:bg-[#FAF7F0]/10 cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-
-          <form onSubmit={handleSecretAdminLogin} className="p-6 space-y-4">
-            {auth && auth.role !== 'admin' && (
-              <div className="p-3 rounded-xl bg-[#FDF2F2] border border-[#E7B5B5] text-xs leading-5 text-[#8A2424]">
-                أنت مسجل حالياً بحساب ({ROLE_LABELS[auth.role]}). هذا المدخل مقتصر على حسابات الإدارة المصرح لها فقط.
-              </div>
-            )}
-
-            <div>
-              <label
-                htmlFor="secret-admin-username"
-                className="block text-xs font-semibold text-[#18201C] mb-1.5"
-              >
-                اسم المستخدم أو البريد الإلكتروني
-              </label>
-              <input
-                id="secret-admin-username"
-                type="text"
-                required
-                dir="ltr"
-                autoComplete="username"
-                value={adminLoginUser}
-                onChange={(e) => setAdminLoginUser(e.target.value)}
-                placeholder="admin_username"
-                className="w-full px-3.5 py-2.5 bg-white border border-[#DFC99B] focus:border-[#0D4A38] focus:outline-none rounded-xl text-sm text-left text-[#18201C]"
-              />
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label
-                  htmlFor="secret-admin-password"
-                  className="block text-xs font-semibold text-[#18201C]"
-                >
-                  كلمة المرور
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setShowAdminLoginPassword((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11px] text-[#0D4A38] cursor-pointer"
-                >
-                  {showAdminLoginPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  <span>{showAdminLoginPassword ? 'إخفاء' : 'إظهار'}</span>
-                </button>
-              </div>
-              <input
-                id="secret-admin-password"
-                type={showAdminLoginPassword ? 'text' : 'password'}
-                required
-                dir="ltr"
-                autoComplete="current-password"
-                value={adminLoginPassword}
-                onChange={(e) => setAdminLoginPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-3.5 py-2.5 bg-white border border-[#DFC99B] focus:border-[#0D4A38] focus:outline-none rounded-xl text-sm text-left text-[#18201C]"
-              />
-            </div>
-
-            {adminLoginError && (
-              <div
-                role="alert"
-                className="p-3 bg-[#FDF0F0] border border-[#8F2D2D] rounded-xl text-xs leading-5 text-[#8F2D2D] font-medium"
-              >
-                {adminLoginError}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={adminLoginBusy}
-              className="w-full py-2.5 px-5 bg-[#0D4A38] hover:bg-[#083628] text-[#FAF7F0] text-sm font-bold rounded-xl inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer min-h-[44px]"
-            >
-              <Lock className="w-4 h-4" />
-              <span>{adminLoginBusy ? 'جاري التحقق من الخادم...' : 'تسجيل الدخول'}</span>
-            </button>
-          </form>
-        </div>
-      </div>
-    );
-  }
-
-  // Phase 2 Helpers (Authorized & Server-Verified Admin Console)
   const toggleSpecialty = (courseId: CourseId) => {
     setSpecialties((prev) =>
-      prev.includes(courseId) ? (prev.length > 1 ? prev.filter((c) => c !== courseId) : prev) : [...prev, courseId]
+      prev.includes(courseId)
+        ? prev.length > 1
+          ? prev.filter((c) => c !== courseId)
+          : prev
+        : [...prev, courseId]
+    );
+  };
+
+  const toggleInviteSpecialty = (courseId: CourseId) => {
+    setInviteSpecialties((prev) =>
+      prev.includes(courseId)
+        ? prev.length > 1
+          ? prev.filter((c) => c !== courseId)
+          : prev
+        : [...prev, courseId]
     );
   };
 
@@ -358,51 +293,73 @@ export const AdminAccountManagerModal: React.FC = () => {
     e.preventDefault();
     setError('');
     setNotice('');
+    setGeneratedSetupLink('');
 
     const normUsername = username.trim().toLowerCase();
+    const normEmail = email.trim().toLowerCase();
+
     if (fullName.trim().length < 2) {
       setError('يرجى إدخال الاسم الكامل (حرفين على الأقل).');
       return;
     }
-    if (!/^[a-z0-9._-]{3,40}$/.test(normUsername)) {
-      setError('اسم المستخدم يجب أن يتكون من 3 إلى 40 حرفاً باللغة الإنجليزية والأرقام أو (. _ -) فقط.');
+    if (!normUsername && !normEmail) {
+      setError('يرجى إدخال اسم المستخدم أو البريد الإلكتروني.');
       return;
     }
-    if (email.trim() && !email.trim().includes('@')) {
-      setError('يرجى إدخال بريد إلكتروني صحيح أو ترك الحقل فارغاً لتوليده تلقائياً.');
+    if (normUsername && !/^[a-z0-9._-]{3,40}$/.test(normUsername)) {
+      setError('اسم المستخدم يجب أن يتكون من 3 إلى 40 حرفاً بالإنجليزية والأرقام أو (. _ -) فقط.');
       return;
     }
-    if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
-      setError('كلمة المرور يجب أن لا تقل عن 8 أحرف وأن تحتوي على حروف وأرقام.');
+    if (normEmail && !normEmail.includes('@')) {
+      setError('يرجى إدخال بريد إلكتروني صحيح.');
       return;
     }
-    if (password !== confirmPassword) {
-      setError('كلمتا المرور غير متطابقتين.');
+    if (provisioningMode === 'setup_link' && (!normEmail || normEmail.endsWith('.local'))) {
+      setError('إصدار رابط إعداد كلمة المرور يتطلب بريداً إلكترونياً حقيقياً لصاحب الحساب.');
       return;
+    }
+    if (provisioningMode === 'direct_password') {
+      if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+        setError('كلمة المرور يجب أن لا تقل عن 8 أحرف وأن تحتوي على حروف وأرقام.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('كلمتا المرور غير متطابقتين.');
+        return;
+      }
     }
 
     setCreating(true);
     try {
-      const created = await createManagedAccount({
+      const result = await createManagedAccount({
         fullName: fullName.trim(),
-        username: normUsername,
-        email: email.trim() ? email.trim().toLowerCase() : undefined,
-        password,
-        confirmPassword,
+        username: normUsername || undefined,
+        email: normEmail || undefined,
+        provisioningMode,
+        password: provisioningMode === 'direct_password' ? password : undefined,
+        confirmPassword: provisioningMode === 'direct_password' ? confirmPassword : undefined,
         role: accountRole,
+        canManageManagers:
+          isSuperAdminCaller && accountRole === 'manager' ? createCanManageManagers : false,
         requiresApproval: accountRole === 'teacher' ? requiresApproval : false,
         phone: phone.trim() || undefined,
         qualifications: accountRole === 'teacher' ? qualifications.trim() || undefined : undefined,
         specialties: accountRole === 'teacher' ? specialties : undefined,
-        experienceSummary: accountRole === 'teacher' ? experienceSummary.trim() || undefined : undefined,
+        experienceSummary:
+          accountRole === 'teacher' ? experienceSummary.trim() || undefined : undefined,
         weeklyHours: accountRole === 'teacher' ? weeklyHours.trim() || undefined : undefined,
         availabilityWindows: accountRole === 'teacher' ? availabilityWindows : undefined,
       });
 
+      const created = result.account;
+      if (result.passwordSetupLink) {
+        setGeneratedSetupLink(result.passwordSetupLink);
+      }
+
       setNotice(
-        accountRole === 'admin'
-          ? `تم إنشاء حساب المدير (${created.displayName} — @${created.username}) وتفعيل صلاحيات الإدارة بالكامل.`
-          : `تم إنشاء حساب المعلم (${created.displayName} — @${created.username}) بحالة ${
+        accountRole === 'manager'
+          ? `تم إنشاء حساب المدير (${created.displayName}${created.username ? ` — @${created.username}` : ''}).`
+          : `تم إنشاء حساب المعلم (${created.displayName}${created.username ? ` — @${created.username}` : ''}) بحالة ${
               created.accountStatus === 'pending' ? 'بانتظار الاعتماد' : 'معتمد ومفعّل'
             }.`
       );
@@ -412,6 +369,7 @@ export const AdminAccountManagerModal: React.FC = () => {
       setEmail('');
       setPassword('');
       setConfirmPassword('');
+      setCreateCanManageManagers(false);
       setPhone('');
       setQualifications('');
       setExperienceSummary('');
@@ -420,6 +378,69 @@ export const AdminAccountManagerModal: React.FC = () => {
       setError(err instanceof Error ? err.message : 'تعذر إنشاء الحساب.');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleCreateInvitation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    setCreatedActivationUrl('');
+
+    const normEmail = inviteEmail.trim().toLowerCase();
+    if (!normEmail || !normEmail.includes('@')) {
+      setError('يرجى إدخال بريد إلكتروني صحيح للمدعو.');
+      return;
+    }
+    if (inviteFullName.trim().length < 2) {
+      setError('يرجى إدخال الاسم الكامل للمدعو.');
+      return;
+    }
+
+    setCreatingInvite(true);
+    try {
+      const res = await createInvitation({
+        email: normEmail,
+        fullName: inviteFullName.trim(),
+        role: inviteRole,
+        canManageManagers:
+          isSuperAdminCaller && inviteRole === 'manager' ? inviteCanManageManagers : false,
+        expiresInHours: inviteExpiresInHours,
+        phone: invitePhone.trim() || undefined,
+        qualifications:
+          inviteRole === 'teacher' ? inviteQualifications.trim() || undefined : undefined,
+        specialties: inviteRole === 'teacher' ? inviteSpecialties : undefined,
+      });
+
+      setCreatedActivationUrl(res.activationUrl);
+      setNotice(
+        `تم إنشاء دعوة موثقة لمرة واحدة للبريد ${res.invitation.email} بدور (${ROLE_LABELS[res.invitation.role]}).`
+      );
+      setInviteEmail('');
+      setInviteFullName('');
+      setInvitePhone('');
+      setInviteQualifications('');
+      setInviteCanManageManagers(false);
+      await loadInvitations();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر إنشاء الدعوة.');
+    } finally {
+      setCreatingInvite(false);
+    }
+  };
+
+  const handleRevokeInvitation = async (inv: InvitationRecord) => {
+    setError('');
+    setNotice('');
+    setRevokingInviteId(inv.id);
+    try {
+      await revokeInvitation(inv.id);
+      setNotice(`تم إلغاء الدعوة المرسلة إلى (${inv.email}).`);
+      await loadInvitations();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر إلغاء الدعوة.');
+    } finally {
+      setRevokingInviteId(null);
     }
   };
 
@@ -457,6 +478,22 @@ export const AdminAccountManagerModal: React.FC = () => {
     }
   };
 
+  const handleGenerateSetupLinkForAccount = async (acc: ManagedAccountRecord) => {
+    setError('');
+    setNotice('');
+    setGeneratedSetupLink('');
+    setBusyUid(acc.uid);
+    try {
+      const link = await generateManagedAccountSetupLink(acc.uid);
+      setGeneratedSetupLink(link);
+      setNotice(`تم إصدار رابط إعداد كلمة المرور لحساب (${acc.displayName}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر إنشاء رابط إعداد كلمة المرور.');
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
   const startEditingAccount = (acc: ManagedAccountRecord) => {
     setEditingUid(acc.uid);
     setResettingPwUid(null);
@@ -466,6 +503,7 @@ export const AdminAccountManagerModal: React.FC = () => {
     setEditEmail(acc.email || '');
     setEditPhone(acc.phone || '');
     setEditRole(acc.role);
+    setEditCanManageManagers(Boolean(acc.canManageManagers));
     setEditQualifications(acc.teacherProfile?.qualifications || '');
     setEditExperience(acc.teacherProfile?.experienceSummary || '');
     setEditSpecialties(
@@ -486,12 +524,17 @@ export const AdminAccountManagerModal: React.FC = () => {
     setBusyUid(acc.uid);
     try {
       const isTeacher = editRole === 'teacher' || Boolean(acc.teacherProfile);
+      const canModifyRole = acc.uid !== auth?.uid && !acc.isSuperAdmin;
       const updated = await updateManagedAccount(acc.uid, {
         fullName: editFullName.trim(),
         username: editUsername.trim() ? editUsername.trim().toLowerCase() : undefined,
         email: editEmail.trim() ? editEmail.trim().toLowerCase() : undefined,
         phone: editPhone.trim() || undefined,
-        role: acc.uid === auth?.uid ? undefined : editRole,
+        role: canModifyRole ? editRole : undefined,
+        canManageManagers:
+          isSuperAdminCaller && !acc.isSuperAdmin && editRole === 'manager'
+            ? editCanManageManagers
+            : undefined,
         ...(isTeacher
           ? {
               qualifications: editQualifications.trim() || undefined,
@@ -576,10 +619,10 @@ export const AdminAccountManagerModal: React.FC = () => {
           <div className="space-y-0.5">
             <div className="flex items-center gap-2 text-xs text-[#E8D5A8]">
               <KeyRound className="w-3.5 h-3.5" />
-              <span>مركز إدارة حسابات الإدارة والمعلمين</span>
+              <span>مركز إدارة حسابات المديرين والمعلمين</span>
             </div>
             <h2 id="admin-account-manager-title" className="font-display text-xl sm:text-2xl font-bold">
-              إنشاء وإدارة حسابات المديرين والمعلمين
+              التفويض والإنشاء المباشر والدعوات الموثقة
             </h2>
           </div>
 
@@ -595,7 +638,7 @@ export const AdminAccountManagerModal: React.FC = () => {
 
         {/* Navigation Tabs */}
         <div className="px-6 pt-4 pb-3 border-b border-[#E2D9C5] bg-[#FAF7F0] flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="inline-flex items-center gap-1 p-1 bg-[#F3EDE0] border border-[#E2D9C5] rounded-xl">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#F3EDE0] border border-[#E2D9C5] rounded-xl">
             <button
               type="button"
               onClick={() => {
@@ -609,8 +652,26 @@ export const AdminAccountManagerModal: React.FC = () => {
               }`}
             >
               <UserPlus className="w-4 h-4" />
-              <span>إنشاء حساب جديد</span>
+              <span>إنشاء حساب مباشر</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('invite');
+                setError('');
+                void loadInvitations();
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'invite'
+                  ? 'bg-[#0D4A38] text-[#FAF7F0]'
+                  : 'text-[#4B5851] hover:text-[#18201C]'
+              }`}
+            >
+              <MailPlus className="w-4 h-4" />
+              <span>نظام الدعوات ({invitations.filter((i) => i.status === 'pending').length})</span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -631,7 +692,10 @@ export const AdminAccountManagerModal: React.FC = () => {
 
           <div className="flex items-center gap-1.5 text-xs text-[#4B5851]">
             <ShieldCheck className="w-4 h-4 text-[#0D4A38]" />
-            <span>المدير المصرح: {auth?.username ? `@${auth.username}` : auth?.email}</span>
+            <span>
+              {isSuperAdminCaller ? 'مدير عام:' : 'مدير مصرح:'}{' '}
+              {auth?.username ? `@${auth.username}` : auth?.email}
+            </span>
           </div>
         </div>
 
@@ -653,20 +717,65 @@ export const AdminAccountManagerModal: React.FC = () => {
             </div>
           )}
 
+          {generatedSetupLink && (
+            <div className="p-4 bg-[#FAF7F0] border border-[#B88E44] rounded-xl space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0D4A38]">
+                  <Link2 className="w-4 h-4 text-[#B88E44]" />
+                  <span>رابط إعداد كلمة المرور الموثق (يُرسل لصاحب الحساب)</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void copyLink(generatedSetupLink, 'setup')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#0D4A38] text-[#FAF7F0] text-xs font-medium rounded-lg cursor-pointer"
+                >
+                  {copiedKey === 'setup' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedKey === 'setup' ? 'تم النسخ' : 'نسخ الرابط'}</span>
+                </button>
+              </div>
+              <p dir="ltr" className="text-[11px] font-mono break-all text-[#18201C] bg-white p-2 rounded border border-[#E2D9C5]">
+                {generatedSetupLink}
+              </p>
+            </div>
+          )}
+
+          {createdActivationUrl && (
+            <div className="p-4 bg-[#FAF7F0] border border-[#B88E44] rounded-xl space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0D4A38]">
+                  <Link2 className="w-4 h-4 text-[#B88E44]" />
+                  <span>رابط التفعيل الموثق (يُستخدم لمرة واحدة فقط)</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void copyLink(createdActivationUrl, 'invite')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#0D4A38] text-[#FAF7F0] text-xs font-medium rounded-lg cursor-pointer"
+                >
+                  {copiedKey === 'invite' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedKey === 'invite' ? 'تم النسخ' : 'نسخ رابط الدعوة'}</span>
+                </button>
+              </div>
+              <p dir="ltr" className="text-[11px] font-mono break-all text-[#18201C] bg-white p-2 rounded border border-[#E2D9C5]">
+                {createdActivationUrl}
+              </p>
+            </div>
+          )}
+
           {error && (
             <div className="p-3.5 bg-[#FDF0F0] border border-[#8F2D2D] rounded-xl text-xs sm:text-sm text-[#8F2D2D] font-medium leading-6">
               {error}
             </div>
           )}
 
+          {/* TAB 1: METHOD A — DIRECT CREATION */}
           {activeTab === 'create' && (
             <form onSubmit={handleCreateAccount} className="space-y-5">
-              {/* Role Selector */}
+              {/* Role Selector (NEVER Super Admin / 'admin') */}
               <div className="p-4 bg-[#FAF7F0] border border-[#E2D9C5] rounded-xl space-y-3">
                 <label className="block text-xs font-bold text-[#0D4A38]">
                   نوع الحساب المراد إنشاؤه *
                 </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className={`grid grid-cols-1 ${canManageManagers ? 'sm:grid-cols-2' : ''} gap-3`}>
                   <button
                     type="button"
                     onClick={() => setAccountRole('teacher')}
@@ -682,26 +791,93 @@ export const AdminAccountManagerModal: React.FC = () => {
                         accountRole === 'teacher' ? 'text-[#FAF7F0]/80' : 'text-[#4B5851]'
                       }`}
                     >
-                      صلاحيات المعلم والفصول الدراسية وإدارة التسميع
+                      صلاحيات المجموعات المخصصة والحصص المباشرة وتوثيق الحضور
                     </p>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setAccountRole('admin')}
-                    className={`p-3.5 rounded-xl border text-right transition-colors cursor-pointer ${
-                      accountRole === 'admin'
-                        ? 'bg-[#0D4A38] text-[#FAF7F0] border-[#0D4A38]'
-                        : 'bg-[#FFFDF9] text-[#18201C] border-[#E2D9C5] hover:border-[#0D4A38]'
-                    }`}
-                  >
-                    <p className="text-sm font-bold">إنشاء حساب مدير (Admin)</p>
-                    <p
-                      className={`text-xs mt-1 ${
-                        accountRole === 'admin' ? 'text-[#FAF7F0]/80' : 'text-[#4B5851]'
+                  {canManageManagers && (
+                    <button
+                      type="button"
+                      onClick={() => setAccountRole('manager')}
+                      className={`p-3.5 rounded-xl border text-right transition-colors cursor-pointer ${
+                        accountRole === 'manager'
+                          ? 'bg-[#0D4A38] text-[#FAF7F0] border-[#0D4A38]'
+                          : 'bg-[#FFFDF9] text-[#18201C] border-[#E2D9C5] hover:border-[#0D4A38]'
                       }`}
                     >
-                      صلاحيات إدارة كاملة للأكاديمية والحسابات والمدفوعات
+                      <p className="text-sm font-bold">إنشاء حساب مدير (Manager)</p>
+                      <p
+                        className={`text-xs mt-1 ${
+                          accountRole === 'manager' ? 'text-[#FAF7F0]/80' : 'text-[#4B5851]'
+                        }`}
+                      >
+                        إدارة الطلاب والمعلمين والدورات والجداول والمدفوعات المصرح بها
+                      </p>
+                    </button>
+                  )}
+                </div>
+
+                {!canManageManagers && (
+                  <p className="text-[11px] text-[#4B5851]">
+                    إنشاء حسابات المديرين متاح فقط للمدير العام أو لمن فُوِّض صراحةً بذلك.
+                  </p>
+                )}
+
+                {isSuperAdminCaller && accountRole === 'manager' && (
+                  <label className="inline-flex items-center gap-2 pt-2 text-xs font-medium text-[#18201C] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={createCanManageManagers}
+                      onChange={(e) => setCreateCanManageManagers(e.target.checked)}
+                      className="accent-[#0D4A38]"
+                    />
+                    <span>تفويض هذا المدير صلاحية إنشاء وإدارة حسابات مديرين آخرين</span>
+                  </label>
+                )}
+              </div>
+
+              {/* Provisioning Mode Toggle */}
+              <div className="p-4 bg-[#FAF7F0] border border-[#E2D9C5] rounded-xl space-y-2.5">
+                <label className="block text-xs font-bold text-[#0D4A38]">
+                  طريقة إعداد كلمة المرور
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setProvisioningMode('setup_link')}
+                    className={`p-3 rounded-xl border text-right cursor-pointer ${
+                      provisioningMode === 'setup_link'
+                        ? 'bg-[#0D4A38] text-[#FAF7F0] border-[#0D4A38]'
+                        : 'bg-[#FFFDF9] text-[#18201C] border-[#E2D9C5]'
+                    }`}
+                  >
+                    <p className="text-xs sm:text-sm font-bold">إصدار رابط إعداد آمن (موصى به)</p>
+                    <p
+                      className={`text-[11px] mt-0.5 ${
+                        provisioningMode === 'setup_link' ? 'text-[#FAF7F0]/80' : 'text-[#4B5851]'
+                      }`}
+                    >
+                      يُنشئ رابطاً موثقاً ليحدد صاحب الحساب كلمة مروره بنفسه
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProvisioningMode('direct_password')}
+                    className={`p-3 rounded-xl border text-right cursor-pointer ${
+                      provisioningMode === 'direct_password'
+                        ? 'bg-[#0D4A38] text-[#FAF7F0] border-[#0D4A38]'
+                        : 'bg-[#FFFDF9] text-[#18201C] border-[#E2D9C5]'
+                    }`}
+                  >
+                    <p className="text-xs sm:text-sm font-bold">تعيين كلمة مرور أولية مباشرة</p>
+                    <p
+                      className={`text-[11px] mt-0.5 ${
+                        provisioningMode === 'direct_password'
+                          ? 'text-[#FAF7F0]/80'
+                          : 'text-[#4B5851]'
+                      }`}
+                    >
+                      تحديد كلمة مرور أولية قسماً من الإدارة مباشرة
                     </p>
                   </button>
                 </div>
@@ -718,21 +894,23 @@ export const AdminAccountManagerModal: React.FC = () => {
                     required
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder={accountRole === 'teacher' ? 'الشيخ / المعلمة ...' : 'اسم المدير الكامل'}
+                    placeholder={
+                      accountRole === 'teacher' ? 'الشيخ / المعلمة ...' : 'اسم المدير الكامل'
+                    }
                     className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#18201C] mb-1">
-                    اسم المستخدم للدخول (Username) *
+                    البريد الإلكتروني {provisioningMode === 'setup_link' ? '*' : '(أو اسم المستخدم)'}
                   </label>
                   <input
-                    type="text"
-                    required
+                    type="email"
+                    required={provisioningMode === 'setup_link'}
                     dir="ltr"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="teacher.ahmad"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="account@iqra-academy.com"
                     className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
                   />
                 </div>
@@ -741,14 +919,14 @@ export const AdminAccountManagerModal: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-[#18201C] mb-1">
-                    البريد الإلكتروني (اختياري — يُولّد تلقائياً عند تركه فارغاً)
+                    اسم المستخدم (Username — اختياري عند إدخال البريد)
                   </label>
                   <input
-                    type="email"
+                    type="text"
                     dir="ltr"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="account@iqra-academy.com"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="teacher.ahmad"
                     className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
                   />
                 </div>
@@ -767,52 +945,60 @@ export const AdminAccountManagerModal: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-medium text-[#18201C]">
-                      كلمة المرور (8 أحرف تشمل حروفاً وأرقاماً) *
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setShowPasswords((v) => !v)}
-                      className="inline-flex items-center gap-1 text-[11px] text-[#0D4A38] cursor-pointer"
-                    >
-                      {showPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                      <span>{showPasswords ? 'إخفاء' : 'إظهار'}</span>
-                    </button>
+              {provisioningMode === 'direct_password' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-medium text-[#18201C]">
+                        كلمة المرور (8 أحرف تشمل حروفاً وأرقاماً) *
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setShowPasswords((v) => !v)}
+                        className="inline-flex items-center gap-1 text-[11px] text-[#0D4A38] cursor-pointer"
+                      >
+                        {showPasswords ? (
+                          <EyeOff className="w-3.5 h-3.5" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                        <span>{showPasswords ? 'إخفاء' : 'إظهار'}</span>
+                      </button>
+                    </div>
+                    <input
+                      type={showPasswords ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      dir="ltr"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
+                    />
                   </div>
-                  <input
-                    type={showPasswords ? 'text' : 'password'}
-                    required
-                    minLength={8}
-                    dir="ltr"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
-                  />
+                  <div>
+                    <label className="block text-xs font-medium text-[#18201C] mb-1">
+                      تأكيد كلمة المرور *
+                    </label>
+                    <input
+                      type={showPasswords ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      dir="ltr"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#18201C] mb-1">
-                    تأكيد كلمة المرور *
-                  </label>
-                  <input
-                    type={showPasswords ? 'text' : 'password'}
-                    required
-                    minLength={8}
-                    dir="ltr"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
-                  />
-                </div>
-              </div>
+              )}
 
               {/* Teacher-Only Fields */}
               {accountRole === 'teacher' && (
                 <div className="p-4 sm:p-5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-xl space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold text-[#0D4A38]">بيانات المعلم الأساسية والتخصص</h3>
+                    <h3 className="text-sm font-bold text-[#0D4A38]">
+                      بيانات المعلم الأساسية والتخصص
+                    </h3>
                     <label className="inline-flex items-center gap-2 text-xs font-medium text-[#18201C] cursor-pointer">
                       <input
                         type="checkbox"
@@ -932,7 +1118,7 @@ export const AdminAccountManagerModal: React.FC = () => {
                   <span>
                     {creating
                       ? 'جاري إنشاء الحساب...'
-                      : accountRole === 'admin'
+                      : accountRole === 'manager'
                       ? 'إنشاء حساب المدير'
                       : 'إنشاء حساب المعلم'}
                   </span>
@@ -941,6 +1127,255 @@ export const AdminAccountManagerModal: React.FC = () => {
             </form>
           )}
 
+          {/* TAB 2: METHOD B — SINGLE-USE INVITATIONS */}
+          {activeTab === 'invite' && (
+            <div className="space-y-6">
+              <form
+                onSubmit={handleCreateInvitation}
+                className="p-4 sm:p-5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-xl space-y-4"
+              >
+                <div>
+                  <h3 className="text-sm font-bold text-[#0D4A38]">
+                    إصدار دعوة انضمام رسمية صالحة لاستخدام واحد
+                  </h3>
+                  <p className="text-xs text-[#4B5851] mt-0.5">
+                    يُربط الدور بالبريد الإلكتروني المدعو وينتهي مفعول الرابط تلقائياً بعد التفعيل
+                    أو انتهاء المدة.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-[#18201C] mb-1">
+                      البريد الإلكتروني المدعو *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      dir="ltr"
+                      value={inviteEmail}
+                      onChange={(e) => setInviteEmail(e.target.value)}
+                      placeholder="teacher@example.com"
+                      className="w-full px-3.5 py-2.5 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-sm text-left"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#18201C] mb-1">
+                      الاسم الكامل *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={inviteFullName}
+                      onChange={(e) => setInviteFullName(e.target.value)}
+                      placeholder="الاسم الثلاثي"
+                      className="w-full px-3.5 py-2.5 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-[#18201C] mb-1">
+                      الدور المصرح به *
+                    </label>
+                    <select
+                      value={inviteRole}
+                      onChange={(e) => setInviteRole(e.target.value as 'teacher' | 'manager')}
+                      className="w-full px-3.5 py-2.5 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-sm"
+                    >
+                      <option value="teacher">معلم معتمد (Teacher)</option>
+                      {canManageManagers && (
+                        <option value="manager">مدير أكاديمية (Manager)</option>
+                      )}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#18201C] mb-1">
+                      مدة صلاحية الدعوة
+                    </label>
+                    <select
+                      value={inviteExpiresInHours}
+                      onChange={(e) => setInviteExpiresInHours(Number(e.target.value))}
+                      className="w-full px-3.5 py-2.5 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-sm"
+                    >
+                      <option value={24}>24 ساعة</option>
+                      <option value={72}>72 ساعة (3 أيام)</option>
+                      <option value={168}>168 ساعة (أسبوع)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#18201C] mb-1">
+                      رقم الهاتف (اختياري)
+                    </label>
+                    <input
+                      type="tel"
+                      dir="ltr"
+                      value={invitePhone}
+                      onChange={(e) => setInvitePhone(e.target.value)}
+                      placeholder="+20 100 000 0000"
+                      className="w-full px-3.5 py-2.5 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-sm text-left"
+                    />
+                  </div>
+                </div>
+
+                {isSuperAdminCaller && inviteRole === 'manager' && (
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-[#18201C] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={inviteCanManageManagers}
+                      onChange={(e) => setInviteCanManageManagers(e.target.checked)}
+                      className="accent-[#0D4A38]"
+                    />
+                    <span>تفويض المدعو صلاحية إنشاء وإدارة حسابات مديرين آخرين</span>
+                  </label>
+                )}
+
+                {inviteRole === 'teacher' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                    <div>
+                      <label className="block text-xs font-medium text-[#18201C] mb-1">
+                        المؤهلات / الإجازة (اختياري)
+                      </label>
+                      <input
+                        type="text"
+                        value={inviteQualifications}
+                        onChange={(e) => setInviteQualifications(e.target.value)}
+                        placeholder="إجازة برواية حفص..."
+                        className="w-full px-3.5 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs sm:text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#18201C] mb-1.5">
+                        التخصصات المبدئية
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {coursesCatalog.map((c) => {
+                          const active = inviteSpecialties.includes(c.id);
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => toggleInviteSpecialty(c.id)}
+                              className={`px-2.5 py-1 text-[11px] font-medium rounded border cursor-pointer ${
+                                active
+                                  ? 'bg-[#0D4A38] text-[#FAF7F0] border-[#0D4A38]'
+                                  : 'bg-[#FFFDF9] text-[#4B5851] border-[#E2D9C5]'
+                              }`}
+                            >
+                              {c.title}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={creatingInvite}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-xs sm:text-sm font-semibold rounded-lg hover:bg-[#083628] disabled:opacity-60 cursor-pointer"
+                  >
+                    <MailPlus className="w-4 h-4" />
+                    <span>{creatingInvite ? 'جاري إنشاء الدعوة...' : 'إنشاء رابط التفعيل'}</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Invitations List */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-[#18201C]">سجل الدعوات الصادرة</h3>
+                  <button
+                    type="button"
+                    onClick={() => void loadInvitations()}
+                    disabled={loadingInvitations}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#0D4A38] text-[#0D4A38] rounded-lg text-xs font-semibold hover:bg-[#EEF5F1] disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${loadingInvitations ? 'animate-spin' : ''}`}
+                    />
+                    <span>تحديث</span>
+                  </button>
+                </div>
+
+                {loadingInvitations ? (
+                  <div className="p-6 text-center text-sm text-[#4B5851]">جاري تحميل الدعوات...</div>
+                ) : invitations.length === 0 ? (
+                  <div className="p-6 text-center text-sm text-[#4B5851] bg-[#FAF7F0] border border-[#E2D9C5] rounded-xl">
+                    لا توجد دعوات صادرة حتى الآن.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#E2D9C5] border border-[#E2D9C5] rounded-xl overflow-hidden bg-[#FFFDF9]">
+                    {invitations.map((inv) => (
+                      <div
+                        key={inv.id}
+                        className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-bold text-[#18201C]">
+                              {inv.fullName}
+                            </span>
+                            <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-[#F3EDE0] text-[#0D4A38] border border-[#E2D9C5]">
+                              {ROLE_LABELS[inv.role]}
+                            </span>
+                            {inv.canManageManagers && (
+                              <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-[#EEF5F1] text-[#0D4A38] border border-[#0D4A38]/20">
+                                مفوّض للمديرين
+                              </span>
+                            )}
+                            <span
+                              className={`px-2 py-0.5 text-[11px] font-semibold rounded ${
+                                inv.status === 'accepted'
+                                  ? 'bg-[#EEF5F1] text-[#0D4A38]'
+                                  : inv.status === 'pending'
+                                  ? 'bg-[#F3EDE0] text-[#B88E44]'
+                                  : 'bg-[#FDF0F0] text-[#8F2D2D]'
+                              }`}
+                            >
+                              {INVITE_STATUS_LABELS[inv.status]}
+                            </span>
+                          </div>
+                          <p dir="ltr" className="text-xs text-[#4B5851]">
+                            {inv.email}
+                          </p>
+                          {inv.expiresAt && (
+                            <p className="text-[11px] text-[#4B5851]">
+                              تنتهي الصلاحية:{' '}
+                              <span className="tabular-nums">
+                                {new Date(inv.expiresAt).toLocaleString('ar-EG')}
+                              </span>
+                            </p>
+                          )}
+                        </div>
+
+                        {inv.status === 'pending' && (
+                          <button
+                            type="button"
+                            disabled={revokingInviteId === inv.id}
+                            onClick={() => void handleRevokeInvitation(inv)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#E7B5B5] text-[#8F2D2D] text-xs font-semibold rounded-lg hover:bg-[#FDF0F0] disabled:opacity-50 cursor-pointer self-start sm:self-center"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>
+                              {revokingInviteId === inv.id ? 'جاري الإلغاء...' : 'إلغاء الدعوة'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: ACCOUNT MANAGEMENT */}
           {activeTab === 'manage' && (
             <div className="space-y-4">
               {/* Search & Filters */}
@@ -960,8 +1395,8 @@ export const AdminAccountManagerModal: React.FC = () => {
                   onChange={(e) => setRoleFilter(e.target.value as 'staff' | 'all' | UserRole)}
                   className="sm:col-span-3 px-3 py-2 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-xs sm:text-sm"
                 >
-                  <option value="staff">المديرون والمعلمون</option>
-                  <option value="admin">المديرون فقط</option>
+                  <option value="staff">الإدارة والمعلمون</option>
+                  <option value="manager">المديرون</option>
                   <option value="teacher">المعلمون فقط</option>
                   <option value="student">الطلاب</option>
                   <option value="all">جميع المستخدمين</option>
@@ -1001,10 +1436,17 @@ export const AdminAccountManagerModal: React.FC = () => {
                   {filteredAccounts.map((acc) => {
                     const isSelf = acc.uid === auth?.uid;
                     const isBusy = busyUid === acc.uid;
+                    const isTargetSuperAdmin = Boolean(acc.isSuperAdmin || acc.role === 'admin');
+                    const targetLocked =
+                      Boolean(isTargetSuperAdmin && !isSuperAdminCaller) ||
+                      Boolean(acc.role === 'manager' && !canManageManagers);
+                    const disableRoleOrDelete = isSelf || isTargetSuperAdmin || targetLocked;
+
                     const roleChoice = pendingRoleEdits[acc.uid] ?? acc.role;
                     const isEditingThis = editingUid === acc.uid;
                     const isResettingThisPw = resettingPwUid === acc.uid;
                     const isConfirmingDelete = confirmDeleteUid === acc.uid;
+                    const hasRealEmail = Boolean(acc.email && !acc.email.endsWith('.local'));
 
                     return (
                       <div key={acc.uid} className="p-4 space-y-3 bg-[#FFFDF9]">
@@ -1025,6 +1467,16 @@ export const AdminAccountManagerModal: React.FC = () => {
                               <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-[#F3EDE0] text-[#0D4A38] border border-[#E2D9C5]">
                                 {ROLE_LABELS[acc.role]}
                               </span>
+                              {isTargetSuperAdmin && (
+                                <span className="px-2 py-0.5 text-[11px] font-bold rounded bg-[#0D4A38] text-[#FAF7F0]">
+                                  مدير عام محمي
+                                </span>
+                              )}
+                              {acc.canManageManagers && !isTargetSuperAdmin && (
+                                <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-[#EEF5F1] text-[#0D4A38] border border-[#0D4A38]/20">
+                                  مفوّض للمديرين
+                                </span>
+                              )}
                               <span
                                 className={`px-2 py-0.5 text-[11px] font-semibold rounded ${
                                   acc.accountStatus === 'approved'
@@ -1055,9 +1507,9 @@ export const AdminAccountManagerModal: React.FC = () => {
                             {acc.accountStatus !== 'approved' ? (
                               <button
                                 type="button"
-                                disabled={isBusy}
+                                disabled={isBusy || targetLocked || isTargetSuperAdmin}
                                 onClick={() => void handleToggleAccountStatus(acc, 'approved')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#0D4A38] text-[#FAF7F0] text-xs font-medium rounded-lg hover:bg-[#083628] disabled:opacity-50 cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#0D4A38] text-[#FAF7F0] text-xs font-medium rounded-lg hover:bg-[#083628] disabled:opacity-40 cursor-pointer"
                               >
                                 <PlayCircle className="w-3.5 h-3.5" />
                                 <span>تفعيل</span>
@@ -1065,8 +1517,14 @@ export const AdminAccountManagerModal: React.FC = () => {
                             ) : (
                               <button
                                 type="button"
-                                disabled={isBusy || isSelf}
-                                title={isSelf ? 'لا يمكنك تعطيل حسابك الحالي' : undefined}
+                                disabled={isBusy || isSelf || targetLocked || isTargetSuperAdmin}
+                                title={
+                                  isSelf
+                                    ? 'لا يمكنك تعطيل حسابك الحالي'
+                                    : isTargetSuperAdmin
+                                    ? 'حساب المدير العام محمي'
+                                    : undefined
+                                }
                                 onClick={() => void handleToggleAccountStatus(acc, 'suspended')}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E2D9C5] text-[#8F2D2D] text-xs font-medium rounded-lg hover:bg-[#FDF0F0] disabled:opacity-40 cursor-pointer"
                               >
@@ -1075,41 +1533,47 @@ export const AdminAccountManagerModal: React.FC = () => {
                               </button>
                             )}
 
-                            {/* Quick Role Selector */}
-                            <div className="inline-flex items-center gap-1 border border-[#E2D9C5] rounded-lg p-1 bg-[#FAF7F0]">
-                              <select
-                                disabled={isBusy || isSelf}
-                                value={roleChoice}
-                                onChange={(e) =>
-                                  setPendingRoleEdits((prev) => ({
-                                    ...prev,
-                                    [acc.uid]: e.target.value as UserRole,
-                                  }))
-                                }
-                                className="bg-transparent text-xs px-1.5 py-0.5 text-[#18201C] disabled:opacity-50"
-                              >
-                                <option value="student">طالب</option>
-                                <option value="teacher">معلم</option>
-                                <option value="admin">مدير</option>
-                              </select>
-                              <button
-                                type="button"
-                                disabled={isBusy || isSelf || roleChoice === acc.role}
-                                onClick={() => void handleUpdateRole(acc)}
-                                className="px-2 py-1 bg-[#0D4A38] text-[#FAF7F0] text-[11px] font-semibold rounded disabled:opacity-40 cursor-pointer"
-                              >
-                                حفظ الدور
-                              </button>
-                            </div>
+                            {/* Quick Role Selector (NEVER offers Super Admin promotion) */}
+                            {!isTargetSuperAdmin && (
+                              <div className="inline-flex items-center gap-1 border border-[#E2D9C5] rounded-lg p-1 bg-[#FAF7F0]">
+                                <select
+                                  disabled={isBusy || disableRoleOrDelete}
+                                  value={roleChoice}
+                                  onChange={(e) =>
+                                    setPendingRoleEdits((prev) => ({
+                                      ...prev,
+                                      [acc.uid]: e.target.value as UserRole,
+                                    }))
+                                  }
+                                  className="bg-transparent text-xs px-1.5 py-0.5 text-[#18201C] disabled:opacity-50"
+                                >
+                                  <option value="student">طالب</option>
+                                  <option value="teacher">معلم</option>
+                                  {(canManageManagers || acc.role === 'manager') && (
+                                    <option value="manager">مدير أكاديمية</option>
+                                  )}
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    isBusy || disableRoleOrDelete || roleChoice === acc.role
+                                  }
+                                  onClick={() => void handleUpdateRole(acc)}
+                                  className="px-2 py-1 bg-[#0D4A38] text-[#FAF7F0] text-[11px] font-semibold rounded disabled:opacity-40 cursor-pointer"
+                                >
+                                  حفظ الدور
+                                </button>
+                              </div>
+                            )}
 
                             {/* Edit Account */}
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={isBusy || targetLocked}
                               onClick={() =>
                                 isEditingThis ? setEditingUid(null) : startEditingAccount(acc)
                               }
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#0D4A38] text-[#0D4A38] text-xs font-medium rounded-lg hover:bg-[#EEF5F1] cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#0D4A38] text-[#0D4A38] text-xs font-medium rounded-lg hover:bg-[#EEF5F1] disabled:opacity-40 cursor-pointer"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                               <span>{isEditingThis ? 'إغلاق' : 'تعديل'}</span>
@@ -1118,7 +1582,7 @@ export const AdminAccountManagerModal: React.FC = () => {
                             {/* Reset Password */}
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={isBusy || targetLocked}
                               onClick={() => {
                                 setEditingUid(null);
                                 setConfirmDeleteUid(null);
@@ -1126,17 +1590,36 @@ export const AdminAccountManagerModal: React.FC = () => {
                                 setConfirmNewUserPassword('');
                                 setResettingPwUid(isResettingThisPw ? null : acc.uid);
                               }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#B88E44] text-[#8E621A] text-xs font-medium rounded-lg hover:bg-[#FAF7F0] cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#B88E44] text-[#8E621A] text-xs font-medium rounded-lg hover:bg-[#FAF7F0] disabled:opacity-40 cursor-pointer"
                             >
                               <KeyRound className="w-3.5 h-3.5" />
                               <span>كلمة المرور</span>
                             </button>
 
+                            {/* Setup Link */}
+                            {hasRealEmail && !targetLocked && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleGenerateSetupLinkForAccount(acc)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-[#E2D9C5] text-[#0D4A38] text-xs font-medium rounded-lg hover:bg-[#FAF7F0] disabled:opacity-40 cursor-pointer"
+                              >
+                                <Link2 className="w-3.5 h-3.5" />
+                                <span>رابط الإعداد</span>
+                              </button>
+                            )}
+
                             {/* Delete Account */}
                             <button
                               type="button"
-                              disabled={isBusy || isSelf}
-                              title={isSelf ? 'لا يمكنك حذف حسابك الحالي' : undefined}
+                              disabled={isBusy || disableRoleOrDelete}
+                              title={
+                                isSelf
+                                  ? 'لا يمكنك حذف حسابك الحالي'
+                                  : isTargetSuperAdmin
+                                  ? 'لا يمكن حذف حساب المدير العام'
+                                  : undefined
+                              }
                               onClick={() => {
                                 setEditingUid(null);
                                 setResettingPwUid(null);
@@ -1208,7 +1691,7 @@ export const AdminAccountManagerModal: React.FC = () => {
                               </div>
                             </div>
 
-                            {!isSelf && (
+                            {!isSelf && !isTargetSuperAdmin && (
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <div>
                                   <label className="block text-[11px] font-medium text-[#18201C] mb-1">
@@ -1220,7 +1703,9 @@ export const AdminAccountManagerModal: React.FC = () => {
                                     className="w-full px-3 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs"
                                   >
                                     <option value="teacher">معلم (Teacher)</option>
-                                    <option value="admin">مدير نظام (Admin)</option>
+                                    {(canManageManagers || acc.role === 'manager') && (
+                                      <option value="manager">مدير أكاديمية (Manager)</option>
+                                    )}
                                     <option value="student">طالب (Student)</option>
                                   </select>
                                 </div>
@@ -1232,7 +1717,9 @@ export const AdminAccountManagerModal: React.FC = () => {
                                     <select
                                       value={editTeacherStatus}
                                       onChange={(e) =>
-                                        setEditTeacherStatus(e.target.value as TeacherApplicationStatus)
+                                        setEditTeacherStatus(
+                                          e.target.value as TeacherApplicationStatus
+                                        )
                                       }
                                       className="w-full px-3 py-2 bg-[#FFFDF9] border border-[#E2D9C5] rounded-lg text-xs"
                                     >
@@ -1244,6 +1731,18 @@ export const AdminAccountManagerModal: React.FC = () => {
                                   </div>
                                 )}
                               </div>
+                            )}
+
+                            {isSuperAdminCaller && !isTargetSuperAdmin && editRole === 'manager' && (
+                              <label className="inline-flex items-center gap-2 text-xs font-medium text-[#18201C] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={editCanManageManagers}
+                                  onChange={(e) => setEditCanManageManagers(e.target.checked)}
+                                  className="accent-[#0D4A38]"
+                                />
+                                <span>تفويض صلاحية إنشاء وإدارة حسابات المديرين</span>
+                              </label>
                             )}
 
                             {(editRole === 'teacher' || acc.teacherProfile) && (
@@ -1354,7 +1853,11 @@ export const AdminAccountManagerModal: React.FC = () => {
                                 onClick={() => setShowResetPw((v) => !v)}
                                 className="inline-flex items-center gap-1 text-[11px] text-[#0D4A38] cursor-pointer"
                               >
-                                {showResetPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                {showResetPw ? (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5" />
+                                )}
                                 <span>{showResetPw ? 'إخفاء' : 'إظهار'}</span>
                               </button>
                             </div>
@@ -1405,7 +1908,8 @@ export const AdminAccountManagerModal: React.FC = () => {
                             <div className="flex items-start gap-2 text-xs text-[#8A2424]">
                               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                               <span>
-                                هل أنت متأكد من حذف حساب <strong>{acc.displayName}</strong> نهائياً؟ لا يمكن التراجع عن هذا الإجراء.
+                                هل أنت متأكد من حذف حساب <strong>{acc.displayName}</strong> نهائياً؟
+                                لا يمكن التراجع عن هذا الإجراء.
                               </span>
                             </div>
                             <div className="flex items-center gap-2 shrink-0">

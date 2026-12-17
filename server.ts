@@ -39,7 +39,12 @@ const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8')) 
 };
 
 const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
-const FIREBASE_API_KEY = (process.env.FIREBASE_WEB_API_KEY || firebaseConfig.apiKey || '').trim();
+const FIREBASE_API_KEY = (
+  process.env.FIREBASE_WEB_API_KEY ||
+  process.env.FIREBASE_API_KEY ||
+  firebaseConfig.apiKey ||
+  ''
+).trim();
 const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
 const AGORA_FREE_TIER_CAP = 10000;
 const USAGE_LEDGER_PATH = '/tmp/iqra_agora_usage.json';
@@ -180,16 +185,31 @@ async function fetchFirestoreDocWithUserToken(
   return { status: 200, doc: json };
 }
 
-async function verifyCaller(req: express.Request): Promise<{
+type CanonicalRole = 'student' | 'teacher' | 'manager' | 'admin';
+
+interface VerifiedCaller {
   uid: string;
   email: string;
   emailVerified: boolean;
-  isAdminClaim: boolean;
+  isSuperAdminClaim: boolean;
+  isManagerClaim: boolean;
+  canManageManagersClaim: boolean;
   idToken: string;
-}> {
+}
+
+interface ManagerOrAdminContext {
+  isAuthorized: boolean;
+  isSuperAdmin: boolean;
+  isManager: boolean;
+  canManageManagers: boolean;
+  accountStatus: string;
+  role: CanonicalRole;
+}
+
+async function verifyCaller(req: express.Request): Promise<VerifiedCaller> {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) {
-    throw Object.assign(new Error('مطلوب توثيق جلسة Firebase للوصول إلى الفصل الدراسي.'), {
+    throw Object.assign(new Error('مطلوب توثيق جلسة Firebase للوصول إلى هذا الإجراء.'), {
       statusCode: 401,
       code: 'AUTH_REQUIRED',
     });
@@ -212,7 +232,7 @@ async function verifyCaller(req: express.Request): Promise<{
     });
   }
   if (!decoded.email_verified) {
-    throw Object.assign(new Error('يجب تفعيل البريد الإلكتروني قبل دخول الفصول المرئية.'), {
+    throw Object.assign(new Error('يجب تفعيل البريد الإلكتروني قبل متابعة هذا الإجراء.'), {
       statusCode: 403,
       code: 'EMAIL_NOT_VERIFIED',
     });
@@ -220,21 +240,86 @@ async function verifyCaller(req: express.Request): Promise<{
 
   return {
     uid: decoded.uid,
-    email: decoded.email || '',
+    email: (decoded.email || '').toLowerCase(),
     emailVerified: Boolean(decoded.email_verified),
-    isAdminClaim: decoded.admin === true || decoded.role === 'admin',
+    isSuperAdminClaim:
+      decoded.superAdmin === true || decoded.admin === true || decoded.role === 'admin',
+    isManagerClaim: decoded.role === 'manager' || decoded.manager === true,
+    canManageManagersClaim: decoded.canManageManagers === true,
     idToken,
   };
 }
 
-async function checkIsAdmin(
-  uid: string,
-  isAdminClaim: boolean,
-  idToken: string
-): Promise<boolean> {
-  if (isAdminClaim) return true;
-  const { status } = await fetchFirestoreDocWithUserToken(`admins/${encodeURIComponent(uid)}`, idToken);
-  return status === 200;
+async function checkIsManagerOrAdmin(
+  caller: VerifiedCaller
+): Promise<ManagerOrAdminContext> {
+  const [adminDocRes, userDocRes] = await Promise.all([
+    fetchFirestoreDocWithUserToken(`admins/${encodeURIComponent(caller.uid)}`, caller.idToken).catch(
+      () => ({ status: 500, doc: null })
+    ),
+    fetchFirestoreDocWithUserToken(`users/${encodeURIComponent(caller.uid)}`, caller.idToken).catch(
+      () => ({ status: 500, doc: null })
+    ),
+  ]);
+
+  const userFields = userDocRes.status === 200 ? userDocRes.doc?.fields : undefined;
+  const dbRole = userFields ? extractString(userFields.role) : '';
+  const accountStatus = userFields ? extractString(userFields.accountStatus) : '';
+  const dbCanManageManagers = userFields
+    ? extractBool(userFields.canManageManagers, false)
+    : false;
+
+  const isSuperAdmin =
+    caller.isSuperAdminClaim || adminDocRes.status === 200 || dbRole === 'admin';
+
+  if (accountStatus === 'suspended') {
+    return {
+      isAuthorized: false,
+      isSuperAdmin,
+      isManager: false,
+      canManageManagers: false,
+      accountStatus,
+      role: isSuperAdmin ? 'admin' : 'student',
+    };
+  }
+
+  if (isSuperAdmin) {
+    return {
+      isAuthorized: true,
+      isSuperAdmin: true,
+      isManager: false,
+      canManageManagers: true,
+      accountStatus: accountStatus || 'approved',
+      role: 'admin',
+    };
+  }
+
+  const isManager =
+    (caller.isManagerClaim || dbRole === 'manager') &&
+    (!userFields || accountStatus === 'approved');
+
+  if (isManager) {
+    return {
+      isAuthorized: true,
+      isSuperAdmin: false,
+      isManager: true,
+      canManageManagers: Boolean(caller.canManageManagersClaim || dbCanManageManagers),
+      accountStatus: accountStatus || 'approved',
+      role: 'manager',
+    };
+  }
+
+  const fallbackRole: CanonicalRole =
+    dbRole === 'teacher' ? 'teacher' : 'student';
+
+  return {
+    isAuthorized: false,
+    isSuperAdmin: false,
+    isManager: false,
+    canManageManagers: false,
+    accountStatus: accountStatus || 'pending',
+    role: fallbackRole,
+  };
 }
 
 async function getAuthoritativeUsage(idToken: string): Promise<{
@@ -311,7 +396,7 @@ function sanitizeChannelName(raw: string): string {
 }
 
 const VALID_COURSE_IDS = new Set(['noor-albayan', 'tuhfat-alatfal', 'tajweed-correction']);
-const VALID_ROLES = new Set(['student', 'teacher', 'admin']);
+const VALID_ROLES = new Set(['student', 'teacher', 'manager', 'admin']);
 const VALID_STATUSES = new Set(['pending', 'approved', 'suspended']);
 const VALID_TEACHER_STATUSES = new Set([
   'pending_interview',
@@ -726,29 +811,25 @@ function handleAdminSdkError(err: unknown): { status: number; code: string; mess
   };
 }
 
-async function requireAdminCaller(req: express.Request) {
+async function requireManagerOrAdminCaller(
+  req: express.Request
+): Promise<VerifiedCaller & ManagerOrAdminContext> {
   assertSameOrigin(req);
   const caller = await verifyCaller(req);
-  const isAdminUser = await checkIsAdmin(caller.uid, caller.isAdminClaim, caller.idToken);
-  if (!isAdminUser) {
-    throw Object.assign(new Error('هذا الإجراء مقتصر على مسؤولي النظام المعتمدين فقط.'), {
-      statusCode: 403,
-      code: 'ADMIN_REQUIRED',
-    });
-  }
-  const userLookup = await fetchFirestoreDocWithUserToken(
-    `users/${encodeURIComponent(caller.uid)}`,
-    caller.idToken
-  );
-  const callerStatus =
-    userLookup.status === 200 ? extractString(userLookup.doc?.fields?.accountStatus) : '';
-  if (callerStatus === 'suspended') {
-    throw Object.assign(new Error('حساب الإدارة الحالي موقوف ولا يمكنه تنفيذ إجراءات إدارية.'), {
+  const roleCtx = await checkIsManagerOrAdmin(caller);
+  if (roleCtx.accountStatus === 'suspended') {
+    throw Object.assign(new Error('هذا الحساب موقوف حالياً ولا يمكنه تنفيذ إجراءات إدارية.'), {
       statusCode: 403,
       code: 'ACCOUNT_SUSPENDED',
     });
   }
-  return caller;
+  if (!roleCtx.isAuthorized) {
+    throw Object.assign(new Error('هذا الإجراء مقتصر على الإدارة والمديرين المعتمدين فقط.'), {
+      statusCode: 403,
+      code: 'MANAGER_OR_ADMIN_REQUIRED',
+    });
+  }
+  return { ...caller, ...roleCtx };
 }
 
 function serializeTimestamp(val: unknown): string | undefined {
@@ -760,13 +841,84 @@ function serializeTimestamp(val: unknown): string | undefined {
   return undefined;
 }
 
+function serializeTimestampIso(val: unknown): string | undefined {
+  if (!val) return undefined;
+  if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof val === 'string') return val;
+  return undefined;
+}
+
+function hashInviteToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken.trim()).digest('hex');
+}
+
+function buildPublicOrigin(req: express.Request): string {
+  const configured = process.env.APP_URL?.trim();
+  if (configured) return configured.replace(/\/+$/, '');
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (originHeader && /^https?:\/\//i.test(originHeader)) {
+    return originHeader.replace(/\/+$/, '');
+  }
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').trim();
+  const proto = isHttpsRequest(req) ? 'https' : 'http';
+  return `${proto}://${host}`;
+}
+
+async function resolveAuthoritativeRoleForLogin(
+  uid: string,
+  decodedClaims: Record<string, unknown>,
+  idToken: string
+): Promise<{ role: CanonicalRole; accountStatus: string }> {
+  if (
+    decodedClaims.superAdmin === true ||
+    decodedClaims.admin === true ||
+    decodedClaims.role === 'admin'
+  ) {
+    const userLookup = await fetchFirestoreDocWithUserToken(
+      `users/${encodeURIComponent(uid)}`,
+      idToken
+    ).catch(() => ({ status: 500, doc: null }));
+    const accountStatus =
+      userLookup.status === 200 ? extractString(userLookup.doc?.fields?.accountStatus) : 'approved';
+    return { role: 'admin', accountStatus: accountStatus || 'approved' };
+  }
+
+  const [adminLookup, userLookup] = await Promise.all([
+    fetchFirestoreDocWithUserToken(`admins/${encodeURIComponent(uid)}`, idToken).catch(() => ({
+      status: 500,
+      doc: null,
+    })),
+    fetchFirestoreDocWithUserToken(`users/${encodeURIComponent(uid)}`, idToken).catch(() => ({
+      status: 500,
+      doc: null,
+    })),
+  ]);
+
+  const userFields = userLookup.status === 200 ? userLookup.doc?.fields : undefined;
+  const dbRole = userFields ? extractString(userFields.role) : '';
+  const accountStatus = userFields ? extractString(userFields.accountStatus) : '';
+
+  if (adminLookup.status === 200 || dbRole === 'admin') {
+    return { role: 'admin', accountStatus: accountStatus || 'approved' };
+  }
+  if (decodedClaims.role === 'manager' || decodedClaims.manager === true || dbRole === 'manager') {
+    return { role: 'manager', accountStatus: accountStatus || 'approved' };
+  }
+  if (decodedClaims.role === 'teacher' || decodedClaims.teacher === true || dbRole === 'teacher') {
+    return { role: 'teacher', accountStatus: accountStatus || 'pending' };
+  }
+  return { role: 'student', accountStatus: accountStatus || 'pending' };
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', true);
   app.use(express.json({ limit: '32kb' }));
 
   // ------------------------------------------------------------------
-  // Unified Login Resolver (Supports Username OR Email without enumeration)
+  // Unified Login Resolver (Single Auth Entrypoint - Supports Email OR Legacy Username)
   // ------------------------------------------------------------------
   app.post('/api/auth/login', async (req, res) => {
     const ip = getClientIp(req);
@@ -777,7 +929,7 @@ async function startServer(): Promise<void> {
     if (!identifier || !password) {
       res.status(400).json({
         code: 'MISSING_CREDENTIALS',
-        message: 'يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور.',
+        message: 'يرجى إدخال البريد الإلكتروني وكلمة المرور.',
       });
       return;
     }
@@ -798,7 +950,7 @@ async function startServer(): Promise<void> {
         recordFailedAttempt('unified_auth', ip, identifier);
         res.status(401).json({
           code: 'INVALID_CREDENTIALS',
-          message: 'اسم المستخدم أو البريد الإلكتروني أو كلمة المرور غير صحيحة.',
+          message: 'البريد الإلكتروني أو كلمة المرور غير صحيحة.',
         });
         return;
       }
@@ -806,12 +958,12 @@ async function startServer(): Promise<void> {
       const authResult = await verifyPasswordViaIdentityToolkit(resolved.email, password);
       const decoded = await adminAuth.verifyIdToken(authResult.idToken);
 
-      const userLookup = await fetchFirestoreDocWithUserToken(
-        `users/${encodeURIComponent(decoded.uid)}`,
+      const { role, accountStatus } = await resolveAuthoritativeRoleForLogin(
+        decoded.uid,
+        decoded as unknown as Record<string, unknown>,
         authResult.idToken
       );
-      const accountStatus =
-        userLookup.status === 200 ? extractString(userLookup.doc?.fields?.accountStatus) : '';
+
       if (accountStatus === 'suspended') {
         res.status(403).json({
           code: 'ACCOUNT_SUSPENDED',
@@ -824,6 +976,8 @@ async function startServer(): Promise<void> {
       res.json({
         ok: true,
         email: authResult.email,
+        role,
+        accountStatus,
       });
     } catch (err) {
       const explicitStatus = (err as { statusCode?: number }).statusCode;
@@ -843,230 +997,24 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // ------------------------------------------------------------------
-  // Secret Admin Portal Authentication (Rate-Limited, Admin-Only, Signed Cookie)
-  // ------------------------------------------------------------------
-  app.post('/api/secure-admin/login', async (req, res) => {
-    const ip = getClientIp(req);
-    const body = (req.body || {}) as { username?: unknown; password?: unknown };
-    const usernameOrEmail = typeof body.username === 'string' ? body.username.trim() : '';
-    const password = typeof body.password === 'string' ? body.password : '';
-
-    try {
-      assertSameOrigin(req);
-    } catch (err) {
-      const status = (err as { statusCode?: number }).statusCode || 403;
-      res.status(status).json({
-        code: (err as { code?: string }).code || 'CSRF_REJECTED',
-        message: err instanceof Error ? err.message : 'مصدر غير مصرح.',
-      });
-      return;
-    }
-
-    if (!usernameOrEmail || !password) {
-      res.status(400).json({
-        code: 'MISSING_CREDENTIALS',
-        message: 'يرجى إدخال اسم المستخدم وكلمة المرور.',
-      });
-      return;
-    }
-
-    const rateCheck = checkRateLimit('secure_admin', ip, usernameOrEmail);
-    if (rateCheck.blocked) {
-      res.status(429).json({
-        code: 'RATE_LIMITED',
-        retryAfterSeconds: rateCheck.retryAfterSeconds,
-        message: `تم تعليق محاولات الدخول لهذا المدخل مؤقتاً لمدة ${Math.ceil(rateCheck.retryAfterSeconds / 60)} دقيقة حفاظاً على الأمان.`,
-      });
-      return;
-    }
-
-    try {
-      const resolved = await resolveIdentifierToEmail(usernameOrEmail);
-      if (!resolved) {
-        recordFailedAttempt('secure_admin', ip, usernameOrEmail);
-        res.status(401).json({
-          code: 'INVALID_CREDENTIALS',
-          message: 'اسم المستخدم أو كلمة المرور غير صحيحة.',
-        });
-        return;
-      }
-
-      const authResult = await verifyPasswordViaIdentityToolkit(resolved.email, password);
-      const decoded = await adminAuth.verifyIdToken(authResult.idToken);
-
-      if (!decoded.email_verified) {
-        recordFailedAttempt('secure_admin', ip, usernameOrEmail);
-        res.status(403).json({
-          code: 'EMAIL_NOT_VERIFIED',
-          message: 'حساب الإدارة غير موثق البريد الإلكتروني.',
-        });
-        return;
-      }
-
-      const isAdminUser = await checkIsAdmin(
-        decoded.uid,
-        decoded.admin === true || decoded.role === 'admin',
-        authResult.idToken
-      );
-
-      if (!isAdminUser) {
-        recordFailedAttempt('secure_admin', ip, usernameOrEmail);
-        await adminDb
-          .collection('auditLogs')
-          .doc(`sec_deny_${Date.now()}_${decoded.uid.slice(0, 8)}`)
-          .set({
-            actorUid: decoded.uid,
-            actorEmail: decoded.email || resolved.email,
-            actionType: 'secret_admin_non_admin_rejected',
-            targetCollection: 'admins',
-            targetId: decoded.uid,
-            summary: `رفض محاولة دخول غير إداري إلى بوابة الإدارة السرية من العنوان ${ip}`,
-            createdAt: FieldValue.serverTimestamp(),
-          })
-          .catch(() => {});
-        res.status(403).json({
-          code: 'ADMIN_ONLY',
-          message: 'هذا المدخل مقتصر على حسابات الإدارة المصرح لها فقط.',
-        });
-        return;
-      }
-
-      const userLookup = await fetchFirestoreDocWithUserToken(
-        `users/${encodeURIComponent(decoded.uid)}`,
-        authResult.idToken
-      );
-      const accountStatus =
-        userLookup.status === 200 ? extractString(userLookup.doc?.fields?.accountStatus) : '';
-      if (accountStatus === 'suspended') {
-        recordFailedAttempt('secure_admin', ip, usernameOrEmail);
-        res.status(403).json({
-          code: 'ACCOUNT_SUSPENDED',
-          message: 'حساب الإدارة هذا موقوف حالياً.',
-        });
-        return;
-      }
-
-      clearFailedAttempts('secure_admin', ip, usernameOrEmail);
-
-      const now = Date.now();
-      setSecretAdminCookie(req, res, {
-        uid: decoded.uid,
-        email: decoded.email || resolved.email,
-        role: 'admin',
-        iat: now,
-        exp: now + 2 * 60 * 60 * 1000,
-      });
-
-      await adminDb
-        .collection('auditLogs')
-        .doc(`sec_ok_${Date.now()}_${decoded.uid.slice(0, 8)}`)
-        .set({
-          actorUid: decoded.uid,
-          actorEmail: decoded.email || resolved.email,
-          actionType: 'admin_secret_portal_login',
-          targetCollection: 'admins',
-          targetId: decoded.uid,
-          summary: `تسجيل دخول مسؤول معتمد إلى بوابة الإدارة السرية (${decoded.email || resolved.email})`,
-          createdAt: FieldValue.serverTimestamp(),
-        })
-        .catch(() => {});
-
-      const displayName =
-        (userLookup.status === 200 ? extractString(userLookup.doc?.fields?.displayName) : '') ||
-        String(decoded.name || decoded.email || 'مسؤول الإدارة');
-
-      res.json({
-        ok: true,
-        resolvedEmail: authResult.email,
-        admin: {
-          uid: decoded.uid,
-          email: decoded.email || authResult.email,
-          displayName,
-        },
-      });
-    } catch (err) {
-      const explicitStatus = (err as { statusCode?: number }).statusCode;
-      if (explicitStatus === 401 || explicitStatus === 403 || explicitStatus === 429) {
-        if (explicitStatus === 401) {
-          recordFailedAttempt('secure_admin', ip, usernameOrEmail);
-        }
-        res.status(explicitStatus).json({
-          code: (err as { code?: string }).code || 'UNAUTHORIZED',
-          message: err instanceof Error ? err.message : 'تعذر التحقق من حساب الإدارة.',
-        });
-        return;
-      }
-      const mapped = handleAdminSdkError(err);
-      res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
-    }
+  // Legacy separate admin login portal is retired: all authentication uses the single unified homepage login.
+  app.post('/api/secure-admin/login', (_req, res) => {
+    res.status(410).json({
+      code: 'UNIFIED_LOGIN_ONLY',
+      message: 'تم توحيد تسجيل الدخول عبر النموذج الرئيسي في الصفحة الرئيسية فقط.',
+    });
   });
 
   app.get('/api/secure-admin/session', async (req, res) => {
     try {
-      const cookies = parseCookies(req);
-      const cookiePayload = verifySecretAdminToken(cookies[SESSION_COOKIE_NAME]);
-      const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
-
-      if (hasBearer) {
-        const caller = await requireAdminCaller(req);
-        if (!cookiePayload || cookiePayload.uid !== caller.uid) {
-          const now = Date.now();
-          setSecretAdminCookie(req, res, {
-            uid: caller.uid,
-            email: caller.email,
-            role: 'admin',
-            iat: now,
-            exp: now + 2 * 60 * 60 * 1000,
-          });
-        }
-        res.json({
-          verified: true,
-          uid: caller.uid,
-          email: caller.email,
-        });
-        return;
-      }
-
-      if (!cookiePayload) {
-        res.status(401).json({
-          verified: false,
-          code: 'ADMIN_SESSION_REQUIRED',
-          message: 'مطلوب تسجيل الدخول بحساب إدارة موثق.',
-        });
-        return;
-      }
-
-      // Cross-check revocation/suspension if Admin SDK IAM is available
-      try {
-        const authUser = await adminAuth.getUser(cookiePayload.uid);
-        if (authUser.disabled) {
-          clearSecretAdminCookie(req, res);
-          res.status(403).json({ verified: false, code: 'ACCOUNT_DISABLED', message: 'الحساب معطل.' });
-          return;
-        }
-        const claims = authUser.customClaims || {};
-        if (claims.admin !== true && claims.role !== 'admin') {
-          const adminDoc = await adminDb.collection('admins').doc(cookiePayload.uid).get();
-          if (!adminDoc.exists) {
-            clearSecretAdminCookie(req, res);
-            res.status(403).json({ verified: false, code: 'ADMIN_REQUIRED', message: 'الصلاحية الإدارية ملغاة.' });
-            return;
-          }
-        }
-      } catch (sdkErr) {
-        const mapped = handleAdminSdkError(sdkErr);
-        if (mapped.code !== 'ADMIN_SDK_IAM_REQUIRED') {
-          clearSecretAdminCookie(req, res);
-          res.status(401).json({ verified: false, code: 'SESSION_INVALID', message: 'تعذر التحقق من الجلسة.' });
-          return;
-        }
-      }
-
+      const caller = await requireManagerOrAdminCaller(req);
       res.json({
         verified: true,
-        uid: cookiePayload.uid,
-        email: cookiePayload.email,
+        uid: caller.uid,
+        email: caller.email,
+        role: caller.role,
+        isSuperAdmin: caller.isSuperAdmin,
+        canManageManagers: caller.canManageManagers,
       });
     } catch (err) {
       const status = (err as { statusCode?: number }).statusCode || 401;
@@ -1164,7 +1112,8 @@ async function startServer(): Promise<void> {
       const existingChannel = extractString(fields.agoraChannel);
       const lessonType = extractString(fields.lessonType) || (studentIds.length > 1 ? 'group' : 'one_to_one');
 
-      const isAdminUser = await checkIsAdmin(caller.uid, caller.isAdminClaim, caller.idToken);
+      const roleCtx = await checkIsManagerOrAdmin(caller);
+      const isAdminUser = roleCtx.isAuthorized;
       const isTeacherUser = teacherId === caller.uid;
       const isEnrolledStudent = studentId === caller.uid || studentIds.includes(caller.uid);
 
@@ -1398,7 +1347,13 @@ async function startServer(): Promise<void> {
         channelName,
         rtcAccount,
         lessonType,
-        roleInLesson: isTeacherUser ? 'teacher' : isAdminUser ? 'admin' : 'student',
+        roleInLesson: isTeacherUser
+          ? 'teacher'
+          : roleCtx.isSuperAdmin
+          ? 'admin'
+          : roleCtx.isManager
+          ? 'manager'
+          : 'student',
         expiresAt: new Date(Date.now() + ttlSeconds * 1000).toISOString(),
         usage,
       });
@@ -1429,7 +1384,8 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const isAdminUser = await checkIsAdmin(caller.uid, caller.isAdminClaim, caller.idToken);
+      const roleCtx = await checkIsManagerOrAdmin(caller);
+      const isAdminUser = roleCtx.isAuthorized;
       if (!isAdminUser) {
         const userLookup = await fetchFirestoreDocWithUserToken(
           `users/${encodeURIComponent(caller.uid)}`,
@@ -1489,18 +1445,19 @@ async function startServer(): Promise<void> {
   });
 
   // ------------------------------------------------------------------
-  // Protected Admin-Only Official Account Management APIs
+  // Protected Manager/Super-Admin Account Management & Invitations APIs
   // ------------------------------------------------------------------
   app.get('/api/admin/accounts', async (req, res) => {
     try {
-      await requireAdminCaller(req);
+      const caller = await requireManagerOrAdminCaller(req);
       const searchQ = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
       const roleFilter = typeof req.query.role === 'string' ? req.query.role.trim() : 'all';
 
-      const [usersSnap, teachersSnap, usernamesSnap, authList] = await Promise.all([
+      const [usersSnap, teachersSnap, usernamesSnap, adminsSnap, authList] = await Promise.all([
         adminDb.collection('users').limit(150).get(),
         adminDb.collection('teacherApplications').limit(100).get(),
         adminDb.collection('usernames').limit(200).get(),
+        adminDb.collection('admins').limit(50).get(),
         adminAuth.listUsers(200),
       ]);
 
@@ -1513,6 +1470,8 @@ async function startServer(): Promise<void> {
       usersSnap.docs.forEach((d) => {
         userProfileMap.set(d.id, d.data());
       });
+
+      const adminMarkerSet = new Set<string>(adminsSnap.docs.map((d) => d.id));
 
       const usernameByUidMap = new Map<string, string>();
       usernamesSnap.docs.forEach((d) => {
@@ -1551,24 +1510,43 @@ async function startServer(): Promise<void> {
           const priv = privateMap.get(uid);
           const tData = teacherMap.get(uid);
           const claims = authUser?.customClaims || {};
-          const claimRole: 'student' | 'teacher' | 'admin' | null =
-            claims.admin === true || claims.role === 'admin'
-              ? 'admin'
-              : claims.role === 'teacher' || claims.teacher === true
-              ? 'teacher'
-              : claims.role === 'student'
-              ? 'student'
-              : null;
+          const isSuperAdmin = Boolean(
+            adminMarkerSet.has(uid) ||
+              claims.superAdmin === true ||
+              claims.admin === true ||
+              claims.role === 'admin' ||
+              prof?.role === 'admin'
+          );
+          const claimRole: CanonicalRole | null = isSuperAdmin
+            ? 'admin'
+            : claims.role === 'manager' || claims.manager === true
+            ? 'manager'
+            : claims.role === 'teacher' || claims.teacher === true
+            ? 'teacher'
+            : claims.role === 'student'
+            ? 'student'
+            : null;
 
-          const role = (prof?.role as string) || claimRole || 'student';
-          const accountStatus = (prof?.accountStatus as string) || (role === 'admin' ? 'approved' : 'pending');
-          const displayName =
-            String(prof?.displayName || authUser?.displayName || authUser?.email?.split('@')[0] || 'مستخدم');
+          const role: CanonicalRole = isSuperAdmin
+            ? 'admin'
+            : VALID_ROLES.has(String(prof?.role || ''))
+            ? (prof?.role as CanonicalRole)
+            : claimRole || 'student';
+          const accountStatus =
+            (prof?.accountStatus as string) ||
+            (role === 'admin' || role === 'manager' ? 'approved' : 'pending');
+          const displayName = String(
+            prof?.displayName || authUser?.displayName || authUser?.email?.split('@')[0] || 'مستخدم'
+          );
           const username =
-            String(prof?.username || usernameByUidMap.get(uid) || priv?.username || '').trim().toLowerCase() ||
-            undefined;
+            String(prof?.username || usernameByUidMap.get(uid) || priv?.username || '')
+              .trim()
+              .toLowerCase() || undefined;
           const email = String(priv?.email || authUser?.email || tData?.email || '');
           const phone = String(priv?.phone || tData?.phone || '');
+          const canManageManagers = Boolean(
+            isSuperAdmin || prof?.canManageManagers === true || claims.canManageManagers === true
+          );
 
           return {
             uid,
@@ -1576,8 +1554,10 @@ async function startServer(): Promise<void> {
             displayName,
             email,
             phone,
-            role: VALID_ROLES.has(role) ? role : 'student',
+            role,
             claimRole,
+            isSuperAdmin,
+            canManageManagers,
             accountStatus: VALID_STATUSES.has(accountStatus) ? accountStatus : 'pending',
             emailVerified: Boolean(authUser?.emailVerified),
             disabled: Boolean(authUser?.disabled),
@@ -1599,8 +1579,14 @@ async function startServer(): Promise<void> {
           };
         })
         .filter((item) => {
+          // Ordinary managers cannot view or tamper with Super Admin accounts
+          if (!caller.isSuperAdmin && item.isSuperAdmin) {
+            return false;
+          }
           if (roleFilter === 'staff') {
-            if (item.role !== 'admin' && item.role !== 'teacher') return false;
+            if (item.role !== 'admin' && item.role !== 'manager' && item.role !== 'teacher') {
+              return false;
+            }
           } else if (roleFilter !== 'all' && item.role !== roleFilter) {
             return false;
           }
@@ -1629,53 +1615,96 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Method A: Direct account provisioning (teacher or authorized manager; NEVER Super Admin)
   app.post('/api/admin/accounts', async (req, res) => {
     let createdAuthUid: string | null = null;
     try {
-      const caller = await requireAdminCaller(req);
+      const caller = await requireManagerOrAdminCaller(req);
       const body = (req.body || {}) as Record<string, unknown>;
 
       const role = typeof body.role === 'string' ? body.role.trim() : '';
-      if (role !== 'teacher' && role !== 'admin') {
+      if (role === 'admin') {
+        res.status(403).json({
+          code: 'SUPER_ADMIN_IMMUTABLE',
+          message: 'صلاحيات المدير العام (Super Admin) محمية ولا يمكن منحها عبر إنشاء الحسابات الإدارية.',
+        });
+        return;
+      }
+      if (role !== 'teacher' && role !== 'manager') {
         res.status(400).json({
           code: 'INVALID_ROLE',
-          message: 'يسمح فقط بإنشاء حسابات معلم (teacher) أو مدير نظام (admin) من لوحة الإدارة.',
+          message: 'يسمح فقط بإنشاء حسابات معلم (teacher) أو مدير (manager) من لوحة الإدارة.',
+        });
+        return;
+      }
+
+      if (role === 'manager' && !caller.isSuperAdmin && !caller.canManageManagers) {
+        res.status(403).json({
+          code: 'MANAGER_PERMISSION_REQUIRED',
+          message: 'إنشاء حساب مدير جديد يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
+        });
+        return;
+      }
+
+      const grantCanManageManagers = body.canManageManagers === true;
+      if (grantCanManageManagers && !caller.isSuperAdmin) {
+        res.status(403).json({
+          code: 'SUPER_ADMIN_ONLY',
+          message: 'تفويض صلاحية إدارة المديرين مقتصر على المدير العام للنظام فقط.',
         });
         return;
       }
 
       const fullName = clampText(body.fullName, 2, 100);
-      const username = normalizeUsername(body.username);
+      const rawUsername = normalizeUsername(body.username);
       const rawEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-      const email = rawEmail || (username ? `${username}@accounts.iqra-academy.local` : '');
-      const password = typeof body.password === 'string' ? body.password : '';
-      const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
+      const provisioningMode = body.provisioningMode === 'setup_link' ? 'setup_link' : 'direct_password';
 
       if (!fullName) {
         res.status(400).json({ code: 'INVALID_NAME', message: 'يرجى إدخال الاسم الكامل (حرفين على الأقل).' });
         return;
       }
-      if (!isValidUsername(username)) {
+
+      if (rawUsername && !isValidUsername(rawUsername)) {
         res.status(400).json({
           code: 'INVALID_USERNAME',
           message: 'اسم المستخدم يجب أن يكون 3 إلى 40 حرفاً بالإنجليزية والأرقام أو (. _ -) فقط.',
         });
         return;
       }
+
+      const email = rawEmail || (rawUsername ? `${rawUsername}@accounts.iqra-academy.local` : '');
       if (!isValidEmail(email)) {
-        res.status(400).json({ code: 'INVALID_EMAIL', message: 'يرجى إدخال بريد إلكتروني صحيح أو تركه فارغاً للتوليد التلقائي.' });
+        res.status(400).json({ code: 'INVALID_EMAIL', message: 'يرجى إدخال بريد إلكتروني صحيح.' });
         return;
       }
-      if (!isValidStrongPassword(password)) {
+
+      if (provisioningMode === 'setup_link' && email.endsWith('.local')) {
         res.status(400).json({
-          code: 'INVALID_PASSWORD',
-          message: 'كلمة المرور يجب أن تكون 8 أحرف على الأقل وتحتوي على حروف وأرقام.',
+          code: 'REAL_EMAIL_REQUIRED_FOR_SETUP_LINK',
+          message: 'إصدار رابط إعداد كلمة المرور يتطلب بريداً إلكترونياً حقيقياً لصاحب الحساب.',
         });
         return;
       }
-      if (password !== confirmPassword) {
-        res.status(400).json({ code: 'PASSWORD_MISMATCH', message: 'كلمة المرور وتأكيد كلمة المرور غير متطابقتين.' });
-        return;
+
+      let passwordToUse = '';
+      if (provisioningMode === 'setup_link') {
+        passwordToUse = `${crypto.randomBytes(24).toString('base64url')}Aq1`;
+      } else {
+        const password = typeof body.password === 'string' ? body.password : '';
+        const confirmPassword = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
+        if (!isValidStrongPassword(password)) {
+          res.status(400).json({
+            code: 'INVALID_PASSWORD',
+            message: 'كلمة المرور يجب أن تكون 8 أحرف على الأقل وتحتوي على حروف وأرقام.',
+          });
+          return;
+        }
+        if (password !== confirmPassword) {
+          res.status(400).json({ code: 'PASSWORD_MISMATCH', message: 'كلمة المرور وتأكيد كلمة المرور غير متطابقتين.' });
+          return;
+        }
+        passwordToUse = password;
       }
 
       const requiresApproval = body.requiresApproval === true;
@@ -1723,73 +1752,86 @@ async function startServer(): Promise<void> {
         };
       }
 
-      const [existingUsernameSnap, existingUserByNameSnap] = await Promise.all([
-        adminDb.collection('usernames').doc(username).get(),
-        adminDb.collection('users').where('username', '==', username).limit(1).get(),
-      ]);
+      if (rawUsername) {
+        const [existingUsernameSnap, existingUserByNameSnap] = await Promise.all([
+          adminDb.collection('usernames').doc(rawUsername).get(),
+          adminDb.collection('users').where('username', '==', rawUsername).limit(1).get(),
+        ]);
 
-      if (existingUsernameSnap.exists || !existingUserByNameSnap.empty) {
-        res.status(409).json({
-          code: 'USERNAME_ALREADY_EXISTS',
-          message: 'اسم المستخدم مسجل مسبقاً؛ يرجى اختيار اسم مستخدم آخر.',
-        });
-        return;
+        if (existingUsernameSnap.exists || !existingUserByNameSnap.empty) {
+          res.status(409).json({
+            code: 'USERNAME_ALREADY_EXISTS',
+            message: 'اسم المستخدم مسجل مسبقاً؛ يرجى اختيار اسم مستخدم آخر.',
+          });
+          return;
+        }
       }
 
       const createdUser = await adminAuth.createUser({
         email,
-        password,
+        password: passwordToUse,
         displayName: fullName,
         emailVerified: true,
         disabled: false,
       });
       createdAuthUid = createdUser.uid;
 
-      const claims = role === 'admin' ? { role: 'admin', admin: true } : { role: 'teacher', teacher: true };
+      const claims =
+        role === 'manager'
+          ? { role: 'manager', manager: true, canManageManagers: Boolean(grantCanManageManagers) }
+          : { role: 'teacher', teacher: true };
       await adminAuth.setCustomUserClaims(createdUser.uid, claims);
 
+      let passwordSetupLink: string | undefined;
+      if (provisioningMode === 'setup_link') {
+        try {
+          passwordSetupLink = await adminAuth.generatePasswordResetLink(email, {
+            url: `${buildPublicOrigin(req)}/#home`,
+          });
+        } catch {
+          passwordSetupLink = await adminAuth.generatePasswordResetLink(email).catch(() => undefined);
+        }
+      }
+
       const accountStatus: 'pending' | 'approved' =
-        role === 'admin' ? 'approved' : requiresApproval ? 'pending' : 'approved';
+        role === 'manager' ? 'approved' : requiresApproval ? 'pending' : 'approved';
 
       const batch = adminDb.batch();
       const userRef = adminDb.collection('users').doc(createdUser.uid);
       const privateRef = userRef.collection('private').doc('info');
-      const usernameRef = adminDb.collection('usernames').doc(username);
 
-      batch.set(userRef, {
+      const userDoc: Record<string, unknown> = {
         uid: createdUser.uid,
-        username,
         displayName: fullName,
         role,
         accountStatus,
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
-      });
+      };
+      if (rawUsername) userDoc.username = rawUsername;
+      if (role === 'manager') userDoc.canManageManagers = Boolean(grantCanManageManagers);
+      batch.set(userRef, userDoc);
 
       batch.set(privateRef, {
         uid: createdUser.uid,
-        username,
+        ...(rawUsername ? { username: rawUsername } : {}),
         email,
         phone,
         updatedAt: FieldValue.serverTimestamp(),
       });
 
-      batch.set(usernameRef, {
-        username,
-        uid: createdUser.uid,
-        email,
-        role,
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-
-      if (role === 'admin') {
-        batch.set(adminDb.collection('admins').doc(createdUser.uid), {
+      if (rawUsername) {
+        batch.set(adminDb.collection('usernames').doc(rawUsername), {
+          username: rawUsername,
           uid: createdUser.uid,
           email,
-          grantedAt: FieldValue.serverTimestamp(),
+          role,
+          createdAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
         });
-      } else if (teacherDetails) {
+      }
+
+      if (teacherDetails) {
         batch.set(adminDb.collection('teacherApplications').doc(createdUser.uid), {
           uid: createdUser.uid,
           fullName,
@@ -1811,10 +1853,10 @@ async function startServer(): Promise<void> {
       batch.set(adminDb.collection('auditLogs').doc(auditId), {
         actorUid: caller.uid,
         actorEmail: caller.email || 'admin@academy',
-        actionType: role === 'admin' ? 'admin_create_admin' : 'admin_create_teacher',
+        actionType: role === 'manager' ? 'admin_create_manager' : 'admin_create_teacher',
         targetCollection: 'users',
         targetId: createdUser.uid,
-        summary: `إنشاء حساب ${role === 'admin' ? 'مدير نظام' : 'معلم'}: ${fullName} (@${username}) — الحالة: ${accountStatus}`,
+        summary: `إنشاء حساب ${role === 'manager' ? 'مدير أكاديمية' : 'معلم'}: ${fullName} (${email}) — الحالة: ${accountStatus}`,
         createdAt: FieldValue.serverTimestamp(),
       });
 
@@ -1824,12 +1866,14 @@ async function startServer(): Promise<void> {
       res.status(201).json({
         account: {
           uid: createdUser.uid,
-          username,
+          username: rawUsername || undefined,
           displayName: fullName,
           email,
           phone,
           role,
           claimRole: role,
+          isSuperAdmin: false,
+          canManageManagers: role === 'manager' ? Boolean(grantCanManageManagers) : false,
           accountStatus,
           emailVerified: true,
           disabled: false,
@@ -1837,6 +1881,7 @@ async function startServer(): Promise<void> {
           updatedAt: new Date().toISOString().slice(0, 10),
           teacherProfile: teacherDetails || null,
         },
+        passwordSetupLink,
       });
     } catch (err) {
       if (createdAuthUid) {
@@ -1855,9 +1900,90 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.post('/api/admin/accounts/:uid/setup-link', async (req, res) => {
+    try {
+      const caller = await requireManagerOrAdminCaller(req);
+      const targetUid = typeof req.params.uid === 'string' ? req.params.uid.trim() : '';
+      if (!isValidSafeId(targetUid)) {
+        res.status(400).json({ code: 'INVALID_UID', message: 'معرّف المستخدم غير صالح.' });
+        return;
+      }
+
+      const [userSnap, adminSnap, targetAuth] = await Promise.all([
+        adminDb.collection('users').doc(targetUid).get(),
+        adminDb.collection('admins').doc(targetUid).get(),
+        adminAuth.getUser(targetUid),
+      ]);
+      const prof = userSnap.data() || {};
+      const claims = targetAuth.customClaims || {};
+      const targetIsSuperAdmin = Boolean(
+        adminSnap.exists || claims.superAdmin === true || claims.admin === true || claims.role === 'admin' || prof.role === 'admin'
+      );
+      const targetIsManager = Boolean(
+        !targetIsSuperAdmin && (prof.role === 'manager' || claims.role === 'manager' || claims.manager === true)
+      );
+
+      if (targetIsSuperAdmin && !caller.isSuperAdmin) {
+        res.status(403).json({
+          code: 'SUPER_ADMIN_PROTECTED',
+          message: 'لا يمكن لمدير عادي إدارة حساب المدير العام للنظام.',
+        });
+        return;
+      }
+      if (targetIsManager && targetUid !== caller.uid && !caller.isSuperAdmin && !caller.canManageManagers) {
+        res.status(403).json({
+          code: 'MANAGER_PERMISSION_REQUIRED',
+          message: 'إدارة حسابات المديرين تتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
+        });
+        return;
+      }
+
+      const email = (targetAuth.email || '').trim().toLowerCase();
+      if (!email || email.endsWith('.local')) {
+        res.status(400).json({
+          code: 'REAL_EMAIL_REQUIRED',
+          message: 'لا يملك هذا الحساب بريداً إلكترونياً حقيقياً لإصدار رابط إعداد كلمة المرور.',
+        });
+        return;
+      }
+
+      let passwordSetupLink: string;
+      try {
+        passwordSetupLink = await adminAuth.generatePasswordResetLink(email, {
+          url: `${buildPublicOrigin(req)}/#home`,
+        });
+      } catch {
+        passwordSetupLink = await adminAuth.generatePasswordResetLink(email);
+      }
+
+      await adminDb.collection('auditLogs').doc(`acc_link_${Date.now()}_${targetUid.slice(0, 8)}`).set({
+        actorUid: caller.uid,
+        actorEmail: caller.email || 'admin@academy',
+        actionType: 'admin_generate_setup_link',
+        targetCollection: 'users',
+        targetId: targetUid,
+        summary: `إصدار رابط إعداد/تحديث كلمة المرور للحساب ${targetAuth.displayName || email}`,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+
+      res.json({ ok: true, uid: targetUid, email, passwordSetupLink });
+    } catch (err) {
+      const explicitStatus = (err as { statusCode?: number }).statusCode;
+      if (explicitStatus) {
+        res.status(explicitStatus).json({
+          code: (err as { code?: string }).code || 'FORBIDDEN',
+          message: err instanceof Error ? err.message : 'غير مصرح.',
+        });
+        return;
+      }
+      const mapped = handleAdminSdkError(err);
+      res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
+    }
+  });
+
   app.patch('/api/admin/accounts/:uid', async (req, res) => {
     try {
-      const caller = await requireAdminCaller(req);
+      const caller = await requireManagerOrAdminCaller(req);
       const targetUid = typeof req.params.uid === 'string' ? req.params.uid.trim() : '';
       if (!isValidSafeId(targetUid)) {
         res.status(400).json({ code: 'INVALID_UID', message: 'معرّف المستخدم غير صالح.' });
@@ -1870,10 +1996,11 @@ async function startServer(): Promise<void> {
       const teacherRef = adminDb.collection('teacherApplications').doc(targetUid);
       const adminRef = adminDb.collection('admins').doc(targetUid);
 
-      const [userSnap, privSnap, teacherSnap, authRecord] = await Promise.all([
+      const [userSnap, privSnap, teacherSnap, adminSnap, authRecord] = await Promise.all([
         userRef.get(),
         privateRef.get(),
         teacherRef.get(),
+        adminRef.get(),
         adminAuth.getUser(targetUid),
       ]);
 
@@ -1882,15 +2009,97 @@ async function startServer(): Promise<void> {
       const existingTeacher = teacherSnap.data() || null;
       const currentClaims = authRecord.customClaims || {};
 
-      const nextRole =
+      const targetIsSuperAdmin = Boolean(
+        adminSnap.exists ||
+          existingProfile.role === 'admin' ||
+          currentClaims.superAdmin === true ||
+          currentClaims.admin === true ||
+          currentClaims.role === 'admin'
+      );
+
+      if (targetIsSuperAdmin && !caller.isSuperAdmin) {
+        res.status(403).json({
+          code: 'SUPER_ADMIN_PROTECTED',
+          message: 'لا يملك المدير صلاحية تعديل أو تعطيل حساب المدير العام (Super Admin).',
+        });
+        return;
+      }
+
+      const existingRole: CanonicalRole = targetIsSuperAdmin
+        ? 'admin'
+        : VALID_ROLES.has(String(existingProfile.role || ''))
+        ? (existingProfile.role as CanonicalRole)
+        : currentClaims.role === 'manager' || currentClaims.manager === true
+        ? 'manager'
+        : currentClaims.role === 'teacher' || currentClaims.teacher === true
+        ? 'teacher'
+        : 'student';
+
+      if (
+        existingRole === 'manager' &&
+        targetUid !== caller.uid &&
+        !caller.isSuperAdmin &&
+        !caller.canManageManagers
+      ) {
+        res.status(403).json({
+          code: 'MANAGER_PERMISSION_REQUIRED',
+          message: 'تعديل حساب مدير آخر يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
+        });
+        return;
+      }
+
+      const requestedRole =
         typeof body.role === 'string' && VALID_ROLES.has(body.role.trim())
-          ? (body.role.trim() as 'student' | 'teacher' | 'admin')
-          : ((existingProfile.role as 'student' | 'teacher' | 'admin') ||
-              (currentClaims.admin === true || currentClaims.role === 'admin'
-                ? 'admin'
-                : currentClaims.role === 'teacher'
-                ? 'teacher'
-                : 'student'));
+          ? (body.role.trim() as CanonicalRole)
+          : existingRole;
+
+      // Never assign Super Admin ('admin') via ordinary account editing API
+      if (requestedRole === 'admin' && !targetIsSuperAdmin) {
+        res.status(403).json({
+          code: 'SUPER_ADMIN_IMMUTABLE',
+          message: 'لا يمكن ترقية أي حساب إلى المدير العام للنظام عبر لوحة الإدارة.',
+        });
+        return;
+      }
+
+      if (targetIsSuperAdmin && requestedRole !== 'admin') {
+        res.status(403).json({
+          code: 'SUPER_ADMIN_IMMUTABLE',
+          message: 'صلاحية المدير العام محفوظة ولا يمكن سحبها عبر هذه الواجهة.',
+        });
+        return;
+      }
+
+      const nextRole: CanonicalRole = requestedRole;
+
+      if (
+        (nextRole === 'manager' && existingRole !== 'manager') &&
+        !caller.isSuperAdmin &&
+        !caller.canManageManagers
+      ) {
+        res.status(403).json({
+          code: 'MANAGER_PERMISSION_REQUIRED',
+          message: 'منح دور المدير يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
+        });
+        return;
+      }
+
+      const existingCanManageManagers = Boolean(
+        existingProfile.canManageManagers === true || currentClaims.canManageManagers === true
+      );
+      let nextCanManageManagers = existingCanManageManagers;
+      if (typeof body.canManageManagers === 'boolean') {
+        if (!caller.isSuperAdmin) {
+          res.status(403).json({
+            code: 'SUPER_ADMIN_ONLY',
+            message: 'تعديل صلاحية إدارة المديرين مقتصر على المدير العام للنظام فقط.',
+          });
+          return;
+        }
+        nextCanManageManagers = nextRole === 'manager' ? body.canManageManagers : false;
+      } else if (nextRole !== 'manager' && nextRole !== 'admin') {
+        nextCanManageManagers = false;
+      }
 
       const nextAccountStatus =
         typeof body.accountStatus === 'string' && VALID_STATUSES.has(body.accountStatus.trim())
@@ -1898,11 +2107,11 @@ async function startServer(): Promise<void> {
           : ((existingProfile.accountStatus as 'pending' | 'approved' | 'suspended') || 'approved');
 
       if (targetUid === caller.uid && nextAccountStatus === 'suspended') {
-        res.status(400).json({ code: 'SELF_SUSPEND_BLOCKED', message: 'لا يمكنك إيقاف حساب الإدارة الذي تستخدمه حالياً.' });
+        res.status(400).json({ code: 'SELF_SUSPEND_BLOCKED', message: 'لا يمكنك إيقاف الحساب الذي تستخدمه حالياً.' });
         return;
       }
-      if (targetUid === caller.uid && nextRole !== 'admin') {
-        res.status(400).json({ code: 'SELF_DEMOTE_BLOCKED', message: 'لا يمكنك سحب صلاحية الإدارة من حسابك الحالي.' });
+      if (targetUid === caller.uid && nextRole !== existingRole) {
+        res.status(400).json({ code: 'SELF_DEMOTE_BLOCKED', message: 'لا يمكنك تغيير دور الحساب الذي تستخدمه حالياً.' });
         return;
       }
 
@@ -1952,7 +2161,9 @@ async function startServer(): Promise<void> {
 
       const nextClaims =
         nextRole === 'admin'
-          ? { role: 'admin', admin: true }
+          ? { role: 'admin', admin: true, superAdmin: true, canManageManagers: true }
+          : nextRole === 'manager'
+          ? { role: 'manager', manager: true, canManageManagers: nextCanManageManagers }
           : nextRole === 'teacher'
           ? { role: 'teacher', teacher: true }
           : { role: 'student' };
@@ -1975,6 +2186,9 @@ async function startServer(): Promise<void> {
         updatedAt: FieldValue.serverTimestamp(),
       };
       if (nextUsername) nextUserDoc.username = nextUsername;
+      if (nextRole === 'manager' || nextRole === 'admin') {
+        nextUserDoc.canManageManagers = nextRole === 'admin' ? true : nextCanManageManagers;
+      }
       batch.set(userRef, nextUserDoc, { merge: false });
 
       const nextPrivDoc: Record<string, unknown> = {
@@ -1992,23 +2206,31 @@ async function startServer(): Promise<void> {
         batch.delete(adminDb.collection('usernames').doc(oldUsername));
       }
       if (nextUsername) {
-        batch.set(adminDb.collection('usernames').doc(nextUsername), {
-          username: nextUsername,
-          uid: targetUid,
-          email: nextEmail,
-          role: nextRole,
-          updatedAt: FieldValue.serverTimestamp(),
-        }, { merge: true });
+        batch.set(
+          adminDb.collection('usernames').doc(nextUsername),
+          {
+            username: nextUsername,
+            uid: targetUid,
+            email: nextEmail,
+            role: nextRole,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
       }
 
       if (nextRole === 'admin') {
-        batch.set(adminRef, {
-          uid: targetUid,
-          email: nextEmail,
-          grantedAt: FieldValue.serverTimestamp(),
-        });
-      } else {
-        batch.delete(adminRef);
+        batch.set(
+          adminRef,
+          {
+            uid: targetUid,
+            email: nextEmail,
+            grantedAt: adminSnap.exists
+              ? (adminSnap.data()?.grantedAt ?? FieldValue.serverTimestamp())
+              : FieldValue.serverTimestamp(),
+          },
+          { merge: false }
+        );
       }
 
       let updatedTeacherProfile: Record<string, unknown> | null = existingTeacher;
@@ -2073,7 +2295,7 @@ async function startServer(): Promise<void> {
         actionType: 'admin_update_account',
         targetCollection: 'users',
         targetId: targetUid,
-        summary: `تحديث حساب ${nextFullName} (${nextUsername ? `@${nextUsername}` : nextEmail || targetUid}): الدور=${nextRole}، الحالة=${nextAccountStatus}`,
+        summary: `تحديث حساب ${nextFullName} (${nextEmail || targetUid}): الدور=${nextRole}، الحالة=${nextAccountStatus}`,
         createdAt: FieldValue.serverTimestamp(),
       });
 
@@ -2088,6 +2310,8 @@ async function startServer(): Promise<void> {
           phone: nextPhone,
           role: nextRole,
           claimRole: nextRole,
+          isSuperAdmin: targetIsSuperAdmin,
+          canManageManagers: nextRole === 'admin' ? true : nextCanManageManagers,
           accountStatus: nextAccountStatus,
           emailVerified: authRecord.emailVerified,
           disabled: nextAccountStatus === 'suspended',
@@ -2126,7 +2350,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/admin/accounts/:uid/reset-password', async (req, res) => {
     try {
-      const caller = await requireAdminCaller(req);
+      const caller = await requireManagerOrAdminCaller(req);
       const targetUid = typeof req.params.uid === 'string' ? req.params.uid.trim() : '';
       if (!isValidSafeId(targetUid)) {
         res.status(400).json({ code: 'INVALID_UID', message: 'معرّف المستخدم غير صالح.' });
@@ -2152,7 +2376,35 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const targetAuth = await adminAuth.getUser(targetUid);
+      const [userSnap, adminSnap, targetAuth] = await Promise.all([
+        adminDb.collection('users').doc(targetUid).get(),
+        adminDb.collection('admins').doc(targetUid).get(),
+        adminAuth.getUser(targetUid),
+      ]);
+      const prof = userSnap.data() || {};
+      const claims = targetAuth.customClaims || {};
+      const targetIsSuperAdmin = Boolean(
+        adminSnap.exists || prof.role === 'admin' || claims.superAdmin === true || claims.admin === true || claims.role === 'admin'
+      );
+      const targetIsManager = Boolean(
+        !targetIsSuperAdmin && (prof.role === 'manager' || claims.role === 'manager' || claims.manager === true)
+      );
+
+      if (targetIsSuperAdmin && !caller.isSuperAdmin) {
+        res.status(403).json({
+          code: 'SUPER_ADMIN_PROTECTED',
+          message: 'لا يمكن لمدير عادي تغيير كلمة مرور المدير العام للنظام.',
+        });
+        return;
+      }
+      if (targetIsManager && targetUid !== caller.uid && !caller.isSuperAdmin && !caller.canManageManagers) {
+        res.status(403).json({
+          code: 'MANAGER_PERMISSION_REQUIRED',
+          message: 'تغيير كلمة مرور مدير آخر يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
+        });
+        return;
+      }
+
       await adminAuth.updateUser(targetUid, { password: newPassword });
       await adminAuth.revokeRefreshTokens(targetUid);
 
@@ -2183,7 +2435,7 @@ async function startServer(): Promise<void> {
 
   app.delete('/api/admin/accounts/:uid', async (req, res) => {
     try {
-      const caller = await requireAdminCaller(req);
+      const caller = await requireManagerOrAdminCaller(req);
       const targetUid = typeof req.params.uid === 'string' ? req.params.uid.trim() : '';
       if (!isValidSafeId(targetUid)) {
         res.status(400).json({ code: 'INVALID_UID', message: 'معرّف المستخدم غير صالح.' });
@@ -2193,7 +2445,7 @@ async function startServer(): Promise<void> {
       if (targetUid === caller.uid) {
         res.status(400).json({
           code: 'SELF_DELETE_BLOCKED',
-          message: 'لا يمكنك حذف حساب الإدارة الذي تستخدمه حالياً.',
+          message: 'لا يمكنك حذف الحساب الذي تستخدمه حالياً.',
         });
         return;
       }
@@ -2213,18 +2465,38 @@ async function startServer(): Promise<void> {
       const profileData = userSnap.data() || {};
       const privData = privSnap.data() || {};
       const claims = authRecord?.customClaims || {};
-      const targetIsAdmin =
+      const targetIsSuperAdmin =
         profileData.role === 'admin' ||
         adminSnap.exists ||
+        claims.superAdmin === true ||
         claims.admin === true ||
         claims.role === 'admin';
+      const targetIsManager =
+        !targetIsSuperAdmin &&
+        (profileData.role === 'manager' || claims.role === 'manager' || claims.manager === true);
 
-      if (targetIsAdmin) {
+      if (targetIsSuperAdmin && !caller.isSuperAdmin) {
+        res.status(403).json({
+          code: 'SUPER_ADMIN_PROTECTED',
+          message: 'لا يمكن لمدير عادي حذف حساب المدير العام للنظام.',
+        });
+        return;
+      }
+
+      if (targetIsManager && !caller.isSuperAdmin && !caller.canManageManagers) {
+        res.status(403).json({
+          code: 'MANAGER_PERMISSION_REQUIRED',
+          message: 'حذف حساب مدير آخر يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
+        });
+        return;
+      }
+
+      if (targetIsSuperAdmin) {
         const adminsSnap = await adminDb.collection('admins').limit(5).get();
         if (adminsSnap.size <= 1) {
           res.status(400).json({
             code: 'LAST_ADMIN_PROTECTED',
-            message: 'لا يمكن حذف آخر حساب مسؤول معتمد في المنصة.',
+            message: 'لا يمكن حذف آخر حساب مدير عام معتمد في المنصة.',
           });
           return;
         }
@@ -2264,6 +2536,550 @@ async function startServer(): Promise<void> {
         res.status(explicitStatus).json({
           code: (err as { code?: string }).code || 'FORBIDDEN',
           message: err instanceof Error ? err.message : 'غير مصرح.',
+        });
+        return;
+      }
+      const mapped = handleAdminSdkError(err);
+      res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // Method B: Single-Use Expiring Invitation System (Teacher & Authorized Manager)
+  // ------------------------------------------------------------------
+  app.get('/api/admin/invitations', async (req, res) => {
+    try {
+      const caller = await requireManagerOrAdminCaller(req);
+      const snap = await adminDb
+        .collection('accountInvitations')
+        .orderBy('createdAt', 'desc')
+        .limit(100)
+        .get();
+
+      const nowMs = Date.now();
+      const invitations = snap.docs
+        .map((d) => {
+          const data = d.data() || {};
+          const expiresAtIso = serializeTimestampIso(data.expiresAt) || new Date(nowMs).toISOString();
+          const expired = Date.parse(expiresAtIso) <= nowMs;
+          const rawStatus = String(data.status || 'pending');
+          const status = rawStatus === 'pending' && expired ? 'expired' : rawStatus;
+          return {
+            id: d.id,
+            email: String(data.email || ''),
+            fullName: String(data.fullName || ''),
+            role: data.role === 'manager' ? 'manager' : 'teacher',
+            canManageManagers: Boolean(data.canManageManagers === true),
+            status,
+            expiresAt: expiresAtIso,
+            createdAt: serializeTimestamp(data.createdAt),
+            createdByUid: String(data.createdByUid || ''),
+            createdByEmail: String(data.createdByEmail || ''),
+            acceptedAt: serializeTimestampIso(data.acceptedAt),
+          };
+        })
+        .filter((inv) => {
+          if (inv.role === 'manager' && !caller.isSuperAdmin && !caller.canManageManagers) {
+            return false;
+          }
+          return true;
+        });
+
+      res.json({ invitations });
+    } catch (err) {
+      const explicitStatus = (err as { statusCode?: number }).statusCode;
+      if (explicitStatus) {
+        res.status(explicitStatus).json({
+          code: (err as { code?: string }).code || 'FORBIDDEN',
+          message: err instanceof Error ? err.message : 'غير مصرح.',
+        });
+        return;
+      }
+      const mapped = handleAdminSdkError(err);
+      res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
+    }
+  });
+
+  app.post('/api/admin/invitations', async (req, res) => {
+    try {
+      const caller = await requireManagerOrAdminCaller(req);
+      const body = (req.body || {}) as Record<string, unknown>;
+
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const fullName = clampText(body.fullName, 2, 100);
+      const role = typeof body.role === 'string' ? body.role.trim() : '';
+
+      if (role === 'admin') {
+        res.status(403).json({
+          code: 'SUPER_ADMIN_IMMUTABLE',
+          message: 'لا يمكن إرسال دعوة بصلاحية المدير العام (Super Admin).',
+        });
+        return;
+      }
+      if (role !== 'teacher' && role !== 'manager') {
+        res.status(400).json({
+          code: 'INVALID_ROLE',
+          message: 'الدعوات المصرح بها تقتصر على دور معلم (teacher) أو مدير (manager) فقط.',
+        });
+        return;
+      }
+      if (role === 'manager' && !caller.isSuperAdmin && !caller.canManageManagers) {
+        res.status(403).json({
+          code: 'MANAGER_PERMISSION_REQUIRED',
+          message: 'إنشاء دعوة مدير جديد يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
+        });
+        return;
+      }
+
+      const grantCanManageManagers = body.canManageManagers === true;
+      if (grantCanManageManagers && !caller.isSuperAdmin) {
+        res.status(403).json({
+          code: 'SUPER_ADMIN_ONLY',
+          message: 'تفويض صلاحية إدارة المديرين مقتصر على المدير العام للنظام فقط.',
+        });
+        return;
+      }
+
+      if (!isValidEmail(email) || email.endsWith('.local')) {
+        res.status(400).json({
+          code: 'INVALID_EMAIL',
+          message: 'يرجى إدخال بريد إلكتروني حقيقي وصالح لإرسال الدعوة.',
+        });
+        return;
+      }
+      if (!fullName) {
+        res.status(400).json({
+          code: 'INVALID_NAME',
+          message: 'يرجى إدخال اسم المدعو الكامل.',
+        });
+        return;
+      }
+
+      const hoursRaw = Number(body.expiresInHours ?? 72);
+      const expiresInHours = Number.isFinite(hoursRaw)
+        ? Math.max(1, Math.min(168, Math.round(hoursRaw)))
+        : 72;
+
+      const rawToken = crypto.randomBytes(32).toString('base64url');
+      const tokenHash = hashInviteToken(rawToken);
+      const inviteId = `inv_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const expiresAtDate = new Date(Date.now() + expiresInHours * 60 * 60 * 1000);
+
+      const rawSpecs = Array.isArray(body.specialties)
+        ? body.specialties.filter((s): s is string => typeof s === 'string' && VALID_COURSE_IDS.has(s))
+        : ['noor-albayan'];
+      const specialties = rawSpecs.length > 0 ? Array.from(new Set(rawSpecs)).slice(0, 3) : ['noor-albayan'];
+      const phone = clampText(body.phone, 6, 30, '0100000000');
+      const qualifications = clampText(body.qualifications, 2, 300, 'معلم قرآن كريم وتجويد معتمد');
+
+      const existingPendingSnap = await adminDb
+        .collection('accountInvitations')
+        .where('email', '==', email)
+        .where('status', '==', 'pending')
+        .limit(20)
+        .get();
+
+      const batch = adminDb.batch();
+      existingPendingSnap.docs.forEach((docSnap) => {
+        batch.update(docSnap.ref, {
+          status: 'revoked',
+          revokedByUid: caller.uid,
+          revokedAt: FieldValue.serverTimestamp(),
+        });
+      });
+
+      const inviteDoc: Record<string, unknown> = {
+        email,
+        fullName,
+        role,
+        canManageManagers: role === 'manager' ? Boolean(grantCanManageManagers) : false,
+        tokenHash,
+        status: 'pending',
+        expiresAt: expiresAtDate,
+        createdByUid: caller.uid,
+        createdByEmail: caller.email || 'admin@academy',
+        createdAt: FieldValue.serverTimestamp(),
+      };
+      if (role === 'teacher') {
+        inviteDoc.teacherDefaults = {
+          phone,
+          qualifications,
+          specialties,
+        };
+      }
+      batch.set(adminDb.collection('accountInvitations').doc(inviteId), inviteDoc);
+
+      batch.set(adminDb.collection('auditLogs').doc(`inv_crt_${Date.now()}_${inviteId.slice(-6)}`), {
+        actorUid: caller.uid,
+        actorEmail: caller.email || 'admin@academy',
+        actionType: 'admin_create_invitation',
+        targetCollection: 'accountInvitations',
+        targetId: inviteId,
+        summary: `إنشاء دعوة ${role === 'manager' ? 'مدير' : 'معلم'} لـ ${fullName} (${email}) صالحة ${expiresInHours} ساعة`,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+
+      await batch.commit();
+
+      const activationUrl = `${buildPublicOrigin(req)}/#invite=${rawToken}`;
+
+      res.status(201).json({
+        invitation: {
+          id: inviteId,
+          email,
+          fullName,
+          role,
+          canManageManagers: role === 'manager' ? Boolean(grantCanManageManagers) : false,
+          status: 'pending',
+          expiresAt: expiresAtDate.toISOString(),
+          createdAt: new Date().toISOString().slice(0, 10),
+          createdByUid: caller.uid,
+          createdByEmail: caller.email || 'admin@academy',
+        },
+        activationUrl,
+      });
+    } catch (err) {
+      const explicitStatus = (err as { statusCode?: number }).statusCode;
+      if (explicitStatus) {
+        res.status(explicitStatus).json({
+          code: (err as { code?: string }).code || 'FORBIDDEN',
+          message: err instanceof Error ? err.message : 'غير مصرح.',
+        });
+        return;
+      }
+      const mapped = handleAdminSdkError(err);
+      res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
+    }
+  });
+
+  app.delete('/api/admin/invitations/:inviteId', async (req, res) => {
+    try {
+      const caller = await requireManagerOrAdminCaller(req);
+      const inviteId = typeof req.params.inviteId === 'string' ? req.params.inviteId.trim() : '';
+      if (!isValidSafeId(inviteId)) {
+        res.status(400).json({ code: 'INVALID_INVITE_ID', message: 'معرّف الدعوة غير صالح.' });
+        return;
+      }
+
+      const invRef = adminDb.collection('accountInvitations').doc(inviteId);
+      const invSnap = await invRef.get();
+      if (!invSnap.exists) {
+        res.status(404).json({ code: 'INVITE_NOT_FOUND', message: 'الدعوة غير موجودة.' });
+        return;
+      }
+      const data = invSnap.data() || {};
+      if (data.role === 'manager' && !caller.isSuperAdmin && !caller.canManageManagers) {
+        res.status(403).json({
+          code: 'MANAGER_PERMISSION_REQUIRED',
+          message: 'إلغاء دعوة مدير يتطلب تفويضاً صريحاً أو صلاحية المدير العام.',
+        });
+        return;
+      }
+
+      const batch = adminDb.batch();
+      batch.update(invRef, {
+        status: 'revoked',
+        revokedByUid: caller.uid,
+        revokedAt: FieldValue.serverTimestamp(),
+      });
+      batch.set(adminDb.collection('auditLogs').doc(`inv_rev_${Date.now()}_${inviteId.slice(-6)}`), {
+        actorUid: caller.uid,
+        actorEmail: caller.email || 'admin@academy',
+        actionType: 'admin_revoke_invitation',
+        targetCollection: 'accountInvitations',
+        targetId: inviteId,
+        summary: `إلغاء دعوة ${String(data.email || inviteId)}`,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
+
+      res.json({ ok: true, id: inviteId });
+    } catch (err) {
+      const explicitStatus = (err as { statusCode?: number }).statusCode;
+      if (explicitStatus) {
+        res.status(explicitStatus).json({
+          code: (err as { code?: string }).code || 'FORBIDDEN',
+          message: err instanceof Error ? err.message : 'غير مصرح.',
+        });
+        return;
+      }
+      const mapped = handleAdminSdkError(err);
+      res.status(mapped.status).json({ code: mapped.code, message: mapped.message });
+    }
+  });
+
+  app.get('/api/invitations/verify', async (req, res) => {
+    const ip = getClientIp(req);
+    const rawToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    if (!rawToken || rawToken.length < 16 || rawToken.length > 256) {
+      res.status(400).json({
+        valid: false,
+        code: 'INVALID_TOKEN',
+        message: 'رابط التفعيل غير صالح أو منقوص.',
+      });
+      return;
+    }
+
+    const rateCheck = checkRateLimit('unified_auth', ip, rawToken.slice(0, 24));
+    if (rateCheck.blocked) {
+      res.status(429).json({
+        valid: false,
+        code: 'RATE_LIMITED',
+        message: 'محاولات تحقق كثيرة؛ يرجى الانتظار قليلاً ثم المحاولة مجدداً.',
+      });
+      return;
+    }
+
+    try {
+      const tokenHash = hashInviteToken(rawToken);
+      const snap = await adminDb
+        .collection('accountInvitations')
+        .where('tokenHash', '==', tokenHash)
+        .limit(1)
+        .get();
+
+      if (snap.empty) {
+        recordFailedAttempt('unified_auth', ip, rawToken.slice(0, 24));
+        res.status(404).json({
+          valid: false,
+          code: 'INVITE_NOT_FOUND',
+          message: 'لم يتم العثور على دعوة مطابقة لهذا الرابط.',
+        });
+        return;
+      }
+
+      const docSnap = snap.docs[0]!;
+      const data = docSnap.data() || {};
+      const status = String(data.status || 'pending');
+      const expiresIso = serializeTimestampIso(data.expiresAt) || new Date(0).toISOString();
+
+      if (status === 'accepted') {
+        res.status(409).json({
+          valid: false,
+          code: 'INVITE_ALREADY_USED',
+          message: 'تم استخدام رابط التفعيل هذا مسبقاً؛ يرجى تسجيل الدخول عبر الصفحة الرئيسية.',
+        });
+        return;
+      }
+      if (status === 'revoked') {
+        res.status(410).json({
+          valid: false,
+          code: 'INVITE_REVOKED',
+          message: 'تم إلغاء هذه الدعوة من قِبل إدارة الأكاديمية.',
+        });
+        return;
+      }
+      if (status === 'expired' || Date.parse(expiresIso) <= Date.now()) {
+        if (status === 'pending') {
+          await docSnap.ref.update({ status: 'expired' }).catch(() => {});
+        }
+        res.status(410).json({
+          valid: false,
+          code: 'INVITE_EXPIRED',
+          message: 'انتهت صلاحية رابط الدعوة؛ يرجى طلب رابط تفعيل جديد من الإدارة.',
+        });
+        return;
+      }
+
+      res.json({
+        valid: true,
+        email: String(data.email || ''),
+        fullName: String(data.fullName || ''),
+        role: data.role === 'manager' ? 'manager' : 'teacher',
+        expiresAt: expiresIso,
+      });
+    } catch (err) {
+      const mapped = handleAdminSdkError(err);
+      res.status(mapped.status).json({ valid: false, code: mapped.code, message: mapped.message });
+    }
+  });
+
+  app.post('/api/invitations/accept', async (req, res) => {
+    try {
+      assertSameOrigin(req);
+      const caller = await verifyCaller(req);
+      const body = (req.body || {}) as { token?: unknown; fullName?: unknown; phone?: unknown };
+      const rawToken = typeof body.token === 'string' ? body.token.trim() : '';
+
+      if (!rawToken || rawToken.length < 16 || rawToken.length > 256) {
+        res.status(400).json({ code: 'INVALID_TOKEN', message: 'رمز الدعوة غير صالح.' });
+        return;
+      }
+
+      const tokenHash = hashInviteToken(rawToken);
+      const inviteQuery = await adminDb
+        .collection('accountInvitations')
+        .where('tokenHash', '==', tokenHash)
+        .limit(1)
+        .get();
+
+      if (inviteQuery.empty) {
+        res.status(404).json({ code: 'INVITE_NOT_FOUND', message: 'الدعوة غير موجودة أو غير صالحة.' });
+        return;
+      }
+
+      const inviteRef = inviteQuery.docs[0]!.ref;
+      const txResult = await adminDb.runTransaction(async (tx) => {
+        const [invSnap, userSnap, adminSnap] = await Promise.all([
+          tx.get(inviteRef),
+          tx.get(adminDb.collection('users').doc(caller.uid)),
+          tx.get(adminDb.collection('admins').doc(caller.uid)),
+        ]);
+
+        if (!invSnap.exists) {
+          throw Object.assign(new Error('الدعوة غير موجودة.'), { statusCode: 404, code: 'INVITE_NOT_FOUND' });
+        }
+        const inv = invSnap.data() || {};
+        const expiresIso = serializeTimestampIso(inv.expiresAt) || new Date(0).toISOString();
+
+        if (inv.status === 'accepted') {
+          throw Object.assign(new Error('تم استهلاك هذه الدعوة مسبقاً ولا يمكن إعادة استخدامها.'), {
+            statusCode: 409,
+            code: 'INVITE_ALREADY_USED',
+          });
+        }
+        if (inv.status === 'revoked') {
+          throw Object.assign(new Error('تم إلغاء هذه الدعوة من الإدارة.'), {
+            statusCode: 410,
+            code: 'INVITE_REVOKED',
+          });
+        }
+        if (inv.status === 'expired' || Date.parse(expiresIso) <= Date.now()) {
+          tx.update(inviteRef, { status: 'expired' });
+          throw Object.assign(new Error('انتهت صلاحية رابط الدعوة.'), {
+            statusCode: 410,
+            code: 'INVITE_EXPIRED',
+          });
+        }
+
+        const invitedEmail = String(inv.email || '').trim().toLowerCase();
+        if (!invitedEmail || caller.email !== invitedEmail) {
+          throw Object.assign(
+            new Error(`يجب تسجيل الدخول والتفعيل بنفس البريد المدعو (${invitedEmail}) لإتمام التفعيل.`),
+            { statusCode: 403, code: 'INVITE_EMAIL_MISMATCH' }
+          );
+        }
+
+        const existingUser = userSnap.data() || {};
+        if (adminSnap.exists || existingUser.role === 'admin' || caller.isSuperAdminClaim) {
+          throw Object.assign(
+            new Error('الحساب الحالي هو مدير عام للنظام ولا يمكن استبدال صلاحياته عبر رابط دعوة.'),
+            { statusCode: 409, code: 'SUPER_ADMIN_PROTECTED' }
+          );
+        }
+
+        const assignedRole: 'teacher' | 'manager' = inv.role === 'manager' ? 'manager' : 'teacher';
+        const grantedCanManageManagers = assignedRole === 'manager' && inv.canManageManagers === true;
+
+        const finalName = clampText(
+          body.fullName ?? inv.fullName ?? existingUser.displayName,
+          2,
+          100,
+          'عضو الأكاديمية'
+        );
+        const defaults = (inv.teacherDefaults || {}) as {
+          phone?: string;
+          qualifications?: string;
+          specialties?: string[];
+        };
+        const finalPhone = clampText(body.phone ?? defaults.phone, 6, 30, '0100000000');
+
+        tx.update(inviteRef, {
+          status: 'accepted',
+          acceptedByUid: caller.uid,
+          acceptedAt: FieldValue.serverTimestamp(),
+        });
+
+        const userRef = adminDb.collection('users').doc(caller.uid);
+        const privateRef = userRef.collection('private').doc('info');
+
+        tx.set(
+          userRef,
+          {
+            uid: caller.uid,
+            displayName: finalName,
+            role: assignedRole,
+            accountStatus: 'approved',
+            ...(assignedRole === 'manager' ? { canManageManagers: grantedCanManageManagers } : {}),
+            createdAt: existingUser.createdAt ?? FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: false }
+        );
+
+        tx.set(
+          privateRef,
+          {
+            uid: caller.uid,
+            email: caller.email,
+            phone: finalPhone,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+
+        if (assignedRole === 'teacher') {
+          const tRef = adminDb.collection('teacherApplications').doc(caller.uid);
+          const specs =
+            Array.isArray(defaults.specialties) && defaults.specialties.length > 0
+              ? defaults.specialties.filter((s) => VALID_COURSE_IDS.has(s))
+              : ['noor-albayan'];
+          tx.set(
+            tRef,
+            {
+              uid: caller.uid,
+              fullName: finalName,
+              email: caller.email,
+              phone: finalPhone,
+              qualifications: clampText(defaults.qualifications, 2, 300, 'معلم قرآن كريم وتجويد معتمد'),
+              experienceSummary: 'تم التفعيل عبر دعوة إدارية رسمية',
+              specialties: specs.length > 0 ? specs : ['noor-albayan'],
+              weeklyHours: '10 - 15 ساعة أسبوعياً',
+              availabilityWindows: ['الفترة المسائية (6 م - 10 م)'],
+              recitationNote: '',
+              status: 'approved',
+              createdAt: FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+
+        tx.set(adminDb.collection('auditLogs').doc(`inv_acc_${Date.now()}_${caller.uid.slice(0, 8)}`), {
+          actorUid: caller.uid,
+          actorEmail: caller.email,
+          actionType: 'invitation_accepted',
+          targetCollection: 'accountInvitations',
+          targetId: invSnap.id,
+          summary: `قبول دعوة ${assignedRole === 'manager' ? 'مدير' : 'معلم'} وتفعيل الحساب (${caller.email})`,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        return {
+          assignedRole,
+          grantedCanManageManagers,
+          finalName,
+        };
+      });
+
+      const claims =
+        txResult.assignedRole === 'manager'
+          ? { role: 'manager', manager: true, canManageManagers: txResult.grantedCanManageManagers }
+          : { role: 'teacher', teacher: true };
+      await adminAuth.setCustomUserClaims(caller.uid, claims);
+
+      res.json({
+        ok: true,
+        role: txResult.assignedRole,
+        canManageManagers: txResult.grantedCanManageManagers,
+        name: txResult.finalName,
+        accountStatus: 'approved',
+      });
+    } catch (err) {
+      const explicitStatus = (err as { statusCode?: number }).statusCode;
+      if (explicitStatus) {
+        res.status(explicitStatus).json({
+          code: (err as { code?: string }).code || 'INVITE_ACCEPT_FAILED',
+          message: err instanceof Error ? err.message : 'تعذر تفعيل الدعوة.',
         });
         return;
       }

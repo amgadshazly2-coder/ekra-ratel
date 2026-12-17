@@ -256,6 +256,8 @@ export async function runBootstrapAdmin(): Promise<void> {
   await adminAuth.setCustomUserClaims(existingUid, {
     role: 'admin',
     admin: true,
+    superAdmin: true,
+    canManageManagers: true,
   });
 
   const adminRef = adminDb.collection('admins').doc(existingUid);
@@ -286,6 +288,7 @@ export async function runBootstrapAdmin(): Promise<void> {
       displayName,
       role: 'admin',
       accountStatus: 'approved',
+      canManageManagers: true,
       createdAt: userSnap.exists
         ? (userSnap.data()?.createdAt ?? FieldValue.serverTimestamp())
         : FieldValue.serverTimestamp(),
@@ -327,7 +330,7 @@ export async function runBootstrapAdmin(): Promise<void> {
         uid: existingUid,
         email,
         role: 'admin',
-        customClaims: { role: 'admin', admin: true },
+        customClaims: { role: 'admin', admin: true, superAdmin: true, canManageManagers: true },
       },
       null,
       2

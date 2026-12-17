@@ -8,8 +8,9 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9._\\-]+$" },
         "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
-        "role": { "type": "string", "enum": ["student", "teacher", "admin"] },
+        "role": { "type": "string", "enum": ["student", "teacher", "manager", "admin"] },
         "accountStatus": { "type": "string", "enum": ["pending", "approved", "suspended"] },
+        "canManageManagers": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -258,7 +259,7 @@
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
-        "role": { "type": "string", "enum": ["student", "teacher", "admin"] },
+        "role": { "type": "string", "enum": ["student", "teacher", "manager", "admin"] },
         "state": { "type": "string", "enum": ["waiting", "in_room", "left"] },
         "audioEnabled": { "type": "boolean" },
         "videoEnabled": { "type": "boolean" },
@@ -440,7 +441,7 @@
       "description": "Role-scoped operational notification for admin reviews, teacher approvals, and enrollment updates.",
       "type": "object",
       "properties": {
-        "recipientRole": { "type": "string", "enum": ["admin", "teacher", "student"] },
+        "recipientRole": { "type": "string", "enum": ["admin", "manager", "teacher", "student"] },
         "recipientUid": { "type": "string", "maxLength": 128 },
         "type": { "type": "string", "enum": ["teacher_application", "enrollment_request", "teacher_approved", "teacher_rejected", "enrollment_approved", "payment_verified", "system"] },
         "title": { "type": "string", "minLength": 2, "maxLength": 160 },
@@ -452,6 +453,30 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["recipientRole", "recipientUid", "type", "title", "message", "relatedCollection", "relatedId", "actorUid", "read", "createdAt"]
+    },
+    "AccountInvitation": {
+      "title": "AccountInvitation",
+      "description": "Single-use expiring backend-managed invitation for teacher or manager account activation (stores SHA-256 token hash only).",
+      "type": "object",
+      "properties": {
+        "inviteId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 150 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["teacher", "manager"] },
+        "grantManagerCreation": { "type": "boolean" },
+        "tokenHash": { "type": "string", "minLength": 64, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked", "expired"] },
+        "specialties": { "type": "array", "maxLength": 3 },
+        "qualifications": { "type": "string", "maxLength": 300 },
+        "weeklyHours": { "type": "string", "maxLength": 60 },
+        "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "invitedByEmail": { "type": "string", "format": "email", "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "acceptedAt": { "type": "string", "format": "date-time" },
+        "acceptedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["inviteId", "email", "fullName", "role", "tokenHash", "status", "invitedByUid", "invitedByEmail", "createdAt", "expiresAt"]
     }
   },
   "firestore": {
@@ -538,6 +563,10 @@
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/AcademyNotification" },
       "description": "Role-scoped operational notifications for administrators, teachers, and students."
+    },
+    "/accountInvitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/AccountInvitation" },
+      "description": "Single-use expiring invitations managed strictly by trusted backend Admin SDK."
     }
   }
 }

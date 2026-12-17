@@ -1,35 +1,50 @@
-import React, { useState } from 'react';
-import { ArrowLeft, CheckCircle2, Lock, MailCheck, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  updateProfile,
+} from 'firebase/auth';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  KeyRound,
+  MailCheck,
+  ShieldCheck,
+  UserCheck,
+} from 'lucide-react';
 import { useAcademy } from '../context/AcademyContext';
-import { CourseId, UserRole } from '../types/academy';
+import { CourseId, UserRole, VerifiedInvitationInfo } from '../types/academy';
 import { RubElHizbIcon } from '../components/GeometricOrnament';
-import { getFriendlyErrorMessage } from '../lib/firebase';
+import { auth as firebaseAuth, getFriendlyErrorMessage } from '../lib/firebase';
 
-interface AuthPageProps {
-  initialView: 'login' | 'register';
-}
-
-export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
+export const AuthPage: React.FC = () => {
   const {
     firebaseUser,
     auth,
     coursesCatalog,
+    pendingInviteToken,
+    clearPendingInviteToken,
+    verifyInvitationToken,
+    acceptInvitation,
     signInWithGoogle,
     registerWithEmail,
-    loginWithEmail,
-    resetPassword,
     submitEnrollment,
     resendVerificationEmail,
     refreshAuthUser,
     logout,
+    focusHomepageLogin,
     navigate,
   } = useAcademy();
 
-  const isRegisterView = initialView === 'register';
-
-  // Unified Login State (Students, Teachers, Administrators)
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
+  // Invitation Activation State (Method B)
+  const [inviteInfo, setInviteInfo] = useState<VerifiedInvitationInfo | null>(null);
+  const [inviteChecking, setInviteChecking] = useState(false);
+  const [inviteLoadError, setInviteLoadError] = useState('');
+  const [inviteFullName, setInviteFullName] = useState('');
+  const [invitePhone, setInvitePhone] = useState('');
+  const [invitePassword, setInvitePassword] = useState('');
+  const [inviteConfirmPassword, setInviteConfirmPassword] = useState('');
 
   // Public Student-Only Registration State
   const [fullName, setFullName] = useState('');
@@ -46,19 +61,58 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
   const [error, setError] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
 
+  const isInviteMode = Boolean(pendingInviteToken);
+
   const redirectByRole = (role: UserRole) => {
-    if (role === 'admin') navigate('admin-dashboard');
+    if (role === 'admin' || role === 'manager') navigate('admin-dashboard');
     else if (role === 'teacher') navigate('teacher-dashboard');
     else navigate('student-dashboard');
   };
 
-  const handleGoogleLogin = async () => {
+  useEffect(() => {
+    if (!pendingInviteToken) {
+      setInviteInfo(null);
+      setInviteLoadError('');
+      return;
+    }
+
+    let active = true;
+    setInviteChecking(true);
+    setInviteLoadError('');
+    setError('');
+    setInfoMessage('');
+
+    verifyInvitationToken(pendingInviteToken)
+      .then((info) => {
+        if (!active) return;
+        setInviteInfo(info);
+        setInviteFullName((prev) => prev || info.fullName || '');
+      })
+      .catch((err) => {
+        if (!active) return;
+        setInviteInfo(null);
+        setInviteLoadError(
+          err instanceof Error ? err.message : 'رابط الدعوة غير صالح أو منتهي الصلاحية.'
+        );
+      })
+      .finally(() => {
+        if (active) setInviteChecking(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [pendingInviteToken, verifyInvitationToken]);
+
+  const handleGoogleAction = async () => {
     setError('');
     setInfoMessage('');
     setLoading(true);
     try {
       const session = await signInWithGoogle();
-      redirectByRole(session.role);
+      if (!isInviteMode) {
+        redirectByRole(session.role);
+      }
     } catch (err) {
       setError(getFriendlyErrorMessage(err, 'تعذر تسجيل الدخول بحساب Google.'));
     } finally {
@@ -66,48 +120,65 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
     }
   };
 
-  const handleUnifiedLogin = async (e: React.FormEvent) => {
+  const handleInviteCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!loginEmail.trim() || !loginPassword) {
-      setError('يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور.');
+    if (!inviteInfo) return;
+    if (inviteFullName.trim().length < 2) {
+      setError('يرجى إدخال الاسم الكامل (حرفين على الأقل).');
       return;
     }
+    if (
+      invitePassword.length < 8 ||
+      !/[A-Za-z]/.test(invitePassword) ||
+      !/\d/.test(invitePassword)
+    ) {
+      setError('كلمة المرور يجب أن لا تقل عن 8 أحرف وتشمل حروفاً وأرقاماً.');
+      return;
+    }
+    if (invitePassword !== inviteConfirmPassword) {
+      setError('كلمتا المرور غير متطابقتين.');
+      return;
+    }
+
     setError('');
     setInfoMessage('');
     setLoading(true);
     try {
-      const session = await loginWithEmail(loginEmail.trim(), loginPassword);
-      redirectByRole(session.role);
-    } catch (err) {
-      setError(
-        getFriendlyErrorMessage(
-          err,
-          'بيانات الدخول غير صحيحة أو الحساب غير مفعّل.'
-        )
+      const cred = await createUserWithEmailAndPassword(
+        firebaseAuth,
+        inviteInfo.email.trim().toLowerCase(),
+        invitePassword
       );
+      await updateProfile(cred.user, {
+        displayName: inviteFullName.trim().slice(0, 100),
+      });
+      await sendEmailVerification(cred.user);
+      await refreshAuthUser();
+      setInfoMessage(
+        'تم إنشاء الحساب وإرسال رابط التفعيل إلى بريدك الإلكتروني. فعّل الرابط ثم اضغط "تحديث الحالة الآن" لإتمام تفعيل الدعوة.'
+      );
+    } catch (err) {
+      setError(getFriendlyErrorMessage(err, 'تعذر إنشاء الحساب المرتبط بالدعوة.'));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleForgotPassword = async () => {
-    if (!loginEmail.trim() || !loginEmail.includes('@')) {
-      setError('أدخل بريدك الإلكتروني في خانة البريد أولاً لاستعادة كلمة المرور.');
-      return;
-    }
+  const handleAcceptInvitation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingInviteToken || !inviteInfo) return;
     setError('');
     setInfoMessage('');
     setLoading(true);
     try {
-      await resetPassword(loginEmail.trim());
-      setInfoMessage('تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
+      const res = await acceptInvitation({
+        token: pendingInviteToken,
+        fullName: inviteFullName.trim() || inviteInfo.fullName,
+        phone: invitePhone.trim() || undefined,
+      });
+      redirectByRole(res.role);
     } catch (err) {
-      setError(
-        getFriendlyErrorMessage(
-          err,
-          'تعذر إرسال رسالة استعادة كلمة المرور؛ تحقق من صحة البريد الإلكتروني.'
-        )
-      );
+      setError(getFriendlyErrorMessage(err, 'تعذر تفعيل الدعوة وتعيين الصلاحيات.'));
     } finally {
       setLoading(false);
     }
@@ -174,6 +245,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
     }
   };
 
+  const inviteEmailMatches = Boolean(
+    inviteInfo &&
+      firebaseUser?.email &&
+      firebaseUser.email.trim().toLowerCase() === inviteInfo.email.trim().toLowerCase()
+  );
+
+  const inviteRoleLabel =
+    inviteInfo?.role === 'manager' ? 'مدير بالأكاديمية (Manager)' : 'معلم معتمد (Teacher)';
+
   return (
     <div className="py-12 sm:py-16">
       <div className="max-w-[1080px] mx-auto px-5 sm:px-8">
@@ -183,30 +263,36 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
             <div className="flex items-center gap-2 text-sm font-medium text-[#B88E44]">
               <RubElHizbIcon className="w-4 h-4" />
               <span>
-                {isRegisterView
-                  ? 'تسجيل حساب طالب جديد'
-                  : 'بوابة الدخول الموحدة (طلاب · معلمون · إدارة)'}
+                {isInviteMode
+                  ? 'تفعيل دعوة انضمام رسمية'
+                  : 'تسجيل حساب طالب جديد'}
               </span>
             </div>
 
             <h1 className="font-display text-4xl font-bold text-[#18201C] leading-tight">
-              {isRegisterView
-                ? 'أنشئ حساب الطالب وابدأ رحلتك القرآنية'
-                : 'تسجيل الدخول إلى منصة اقرأ ورتّل'}
+              {isInviteMode
+                ? 'أكمل تفعيل دعوتك في أكاديمية اقرأ ورتّل'
+                : 'أنشئ حساب الطالب وابدأ رحلتك القرآنية'}
             </h1>
 
             <p className="text-base leading-7 text-[#4B5851]">
-              {isRegisterView
-                ? 'التسجيل العام مخصص لحسابات الطلاب فقط. بعد توثيق البريد وإرسال طلب الدورة، تراجع الإدارة الطلب وتعتمد الحساب وتفعل الاشتراك يدوياً.'
-                : 'بوابة دخول موحدة وآمنة لجميع أعضاء المنصة (الطلاب والمعلمين والإدارة). يتم تحديد صلاحياتك ولوحتك تلقائياً بعد التحقق من هويتك.'}
+              {isInviteMode
+                ? 'رابط التفعيل المرسل إليك مخصص لاستخدام واحد فقط، ويتم ربط الصلاحيات المعتمدة تلقائياً بعد التحقق من تطابق البريد الإلكتروني المدعو.'
+                : 'التسجيل العام مخصص لحسابات الطلاب فقط. بعد توثيق البريد وإرسال طلب الدورة، تراجع الإدارة الطلب وتعتمد الحساب وتفعّل الاشتراك.'}
             </p>
 
             <div className="p-5 bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl space-y-3">
               <div className="flex items-center gap-2 text-sm font-bold text-[#0D4A38]">
                 <ShieldCheck className="w-4 h-4 text-[#B88E44]" />
-                <span>{isRegisterView ? 'خطوات تسجيل الطالب' : 'أمان وتوجيه تلقائي'}</span>
+                <span>{isInviteMode ? 'ضوابط تفعيل الدعوة' : 'خطوات تسجيل الطالب'}</span>
               </div>
-              {isRegisterView ? (
+              {isInviteMode ? (
+                <ul className="space-y-2.5 text-sm text-[#4B5851]">
+                  <li>• يُشترط التسجيل أو المتابعة بنفس البريد الإلكتروني المدعو.</li>
+                  <li>• لا يمكن إعادة استخدام رابط الدعوة بعد تفعيله أو انتهاء صلاحيته.</li>
+                  <li>• يتم توجيهك تلقائياً إلى لوحتك المخصصة فور إتمام التفعيل.</li>
+                </ul>
+              ) : (
                 <ol className="space-y-2.5 text-sm text-[#4B5851]">
                   <li className="flex items-start gap-2">
                     <span className="font-bold text-[#B88E44] tabular-nums">1.</span>
@@ -221,26 +307,350 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
                     <span>انتظار موافقة الإدارة وتأكيد الاشتراك لفتح الحصص والمنهج.</span>
                   </li>
                 </ol>
-              ) : (
-                <ul className="space-y-2.5 text-sm text-[#4B5851]">
-                  <li>• نموذج دخول واحد لجميع الحسابات المعتمدة (الطلاب، المعلمون، الإدارة).</li>
-                  <li>• يتم توجيه كل مستخدم تلقائياً إلى لوحته حسب الصلاحيات الموثقة.</li>
-                  <li>• حسابات المعلمين والإدارة تُنشأ وتُعتمد حصرياً عبر إدارة الأكاديمية.</li>
-                </ul>
               )}
             </div>
           </div>
 
-          {/* Auth Card Column */}
+          {/* Card Column */}
           <div className="lg:col-span-7 bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 sm:p-8 space-y-6">
-            {firebaseUser && !firebaseUser.emailVerified ? (
+            {isInviteMode ? (
+              /* INVITATION ACTIVATION FLOW (METHOD B) */
+              inviteChecking ? (
+                <div className="py-10 text-center space-y-3">
+                  <KeyRound className="w-8 h-8 text-[#0D4A38] mx-auto animate-pulse" />
+                  <p className="text-sm text-[#4B5851]">جاري التحقق من صلاحية رابط الدعوة...</p>
+                </div>
+              ) : inviteLoadError || !inviteInfo ? (
+                <div className="py-8 text-center space-y-4">
+                  <AlertTriangle className="w-10 h-10 text-[#8F2D2D] mx-auto" />
+                  <h2 className="font-display text-2xl font-bold text-[#18201C]">
+                    رابط الدعوة غير متاح
+                  </h2>
+                  <p className="text-sm text-[#8F2D2D] leading-7">
+                    {inviteLoadError || 'تعذر التحقق من رابط الدعوة.'}
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearPendingInviteToken();
+                        focusHomepageLogin();
+                      }}
+                      className="px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
+                    >
+                      العودة لتسجيل الدخول من الصفحة الرئيسية
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-6">
+                  {/* Invitation Summary */}
+                  <div className="p-4 bg-[#FAF7F0] border border-[#DFC99B] rounded-xl space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0D4A38]">
+                        <UserCheck className="w-4 h-4 text-[#B88E44]" />
+                        <span>دعوة موثقة صالحة للاستخدام لمرة واحدة</span>
+                      </span>
+                      <span className="px-2.5 py-0.5 text-xs font-semibold rounded bg-[#0D4A38] text-[#FAF7F0]">
+                        {inviteRoleLabel}
+                      </span>
+                    </div>
+                    <div className="text-xs text-[#4B5851] space-y-1">
+                      <p>
+                        البريد المدعو:{' '}
+                        <strong dir="ltr" className="text-[#18201C]">
+                          {inviteInfo.email}
+                        </strong>
+                      </p>
+                      {inviteInfo.expiresAt && (
+                        <p>
+                          تنتهي الصلاحية:{' '}
+                          <span className="tabular-nums text-[#18201C]">
+                            {new Date(inviteInfo.expiresAt).toLocaleString('ar-EG')}
+                          </span>
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {!firebaseUser ? (
+                    <div className="space-y-5">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={handleGoogleAction}
+                        className="w-full py-3 px-5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-semibold rounded-lg hover:bg-[#083628] disabled:opacity-60 transition-colors cursor-pointer"
+                      >
+                        {loading ? 'جاري الاتصال...' : 'المتابعة وتفعيل الدعوة بحساب Google'}
+                      </button>
+
+                      <div className="relative flex items-center py-1">
+                        <div className="flex-grow border-t border-[#E2D9C5]" />
+                        <span className="mx-3 text-xs text-[#4B5851]">
+                          أو أنشئ كلمة مرور جديدة للبريد المدعو
+                        </span>
+                        <div className="flex-grow border-t border-[#E2D9C5]" />
+                      </div>
+
+                      <form onSubmit={handleInviteCreateAccount} className="space-y-4">
+                        <div>
+                          <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                            البريد الإلكتروني المدعو
+                          </label>
+                          <input
+                            type="email"
+                            readOnly
+                            dir="ltr"
+                            value={inviteInfo.email}
+                            className="w-full px-3.5 py-2.5 bg-[#F3EDE0] border border-[#E2D9C5] rounded-lg text-sm text-left text-[#4B5851]"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <div>
+                            <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                              الاسم الكامل
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={inviteFullName}
+                              onChange={(e) => setInviteFullName(e.target.value)}
+                              className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                              رقم الهاتف (اختياري)
+                            </label>
+                            <input
+                              type="tel"
+                              dir="ltr"
+                              value={invitePhone}
+                              onChange={(e) => setInvitePhone(e.target.value)}
+                              placeholder="01xxxxxxxxx"
+                              className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <div>
+                            <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                              كلمة المرور (8 أحرف تشمل حروفاً وأرقاماً)
+                            </label>
+                            <input
+                              type="password"
+                              required
+                              minLength={8}
+                              dir="ltr"
+                              value={invitePassword}
+                              onChange={(e) => setInvitePassword(e.target.value)}
+                              className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                              تأكيد كلمة المرور
+                            </label>
+                            <input
+                              type="password"
+                              required
+                              minLength={8}
+                              dir="ltr"
+                              value={inviteConfirmPassword}
+                              onChange={(e) => setInviteConfirmPassword(e.target.value)}
+                              className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
+                            />
+                          </div>
+                        </div>
+
+                        {infoMessage && (
+                          <p className="text-sm text-[#0D4A38] font-medium">{infoMessage}</p>
+                        )}
+                        {error && <p className="text-sm text-[#8F2D2D] leading-6">{error}</p>}
+
+                        <button
+                          type="submit"
+                          disabled={loading}
+                          className="w-full py-3 px-5 border border-[#0D4A38] text-[#0D4A38] text-sm font-semibold rounded-lg hover:bg-[#F3EDE0] disabled:opacity-60 cursor-pointer"
+                        >
+                          {loading ? 'جاري إنشاء الحساب...' : 'إنشاء الحساب وتوثيق البريد'}
+                        </button>
+                      </form>
+
+                      <div className="pt-2 border-t border-[#E2D9C5] flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          onClick={focusHomepageLogin}
+                          className="font-semibold text-[#0D4A38] hover:underline cursor-pointer"
+                        >
+                          لديك حساب بهذا البريد مسبقاً؟ سجّل الدخول من الصفحة الرئيسية
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearPendingInviteToken();
+                            navigate('home');
+                          }}
+                          className="text-[#4B5851] hover:text-[#18201C] cursor-pointer"
+                        >
+                          إلغاء
+                        </button>
+                      </div>
+                    </div>
+                  ) : !inviteEmailMatches ? (
+                    <div className="py-6 text-center space-y-4">
+                      <AlertTriangle className="w-10 h-10 text-[#B88E44] mx-auto" />
+                      <h2 className="font-display text-2xl font-bold text-[#18201C]">
+                        تطابق البريد الإلكتروني مطلوب
+                      </h2>
+                      <p className="text-sm text-[#4B5851] leading-7">
+                        أنت مسجل حالياً بالبريد <strong dir="ltr">{firebaseUser.email}</strong>، بينما
+                        الدعوة صادرة للبريد <strong dir="ltr">{inviteInfo.email}</strong>.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={async () => {
+                          setError('');
+                          await logout();
+                        }}
+                        className="px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
+                      >
+                        تسجيل الخروج والدخول بالبريد المدعو
+                      </button>
+                    </div>
+                  ) : !firebaseUser.emailVerified ? (
+                    <div className="py-6 text-center space-y-4">
+                      <MailCheck className="w-10 h-10 text-[#B88E44] mx-auto" />
+                      <h2 className="font-display text-2xl font-bold text-[#18201C]">
+                        بانتظار توثيق البريد الإلكتروني
+                      </h2>
+                      <p className="text-sm text-[#4B5851] leading-7">
+                        افتح رابط التفعيل المرسل إلى <strong dir="ltr">{firebaseUser.email}</strong> ثم
+                        اضغط تحديث الحالة لإكمال تفعيل الدعوة.
+                      </p>
+                      {infoMessage && (
+                        <p className="text-xs text-[#0D4A38] font-medium">{infoMessage}</p>
+                      )}
+                      {error && <p className="text-xs text-[#8F2D2D] font-medium">{error}</p>}
+                      <div className="flex flex-wrap justify-center gap-3">
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={async () => {
+                            setError('');
+                            setLoading(true);
+                            try {
+                              await refreshAuthUser();
+                            } catch (err) {
+                              setError(
+                                getFriendlyErrorMessage(err, 'تعذر تحديث حالة الحساب.')
+                              );
+                            } finally {
+                              setLoading(false);
+                            }
+                          }}
+                          className="px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
+                        >
+                          تحديث الحالة الآن
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={async () => {
+                            setError('');
+                            setLoading(true);
+                            try {
+                              await resendVerificationEmail();
+                              setInfoMessage('أُعيد إرسال رابط التفعيل إلى بريدك الإلكتروني.');
+                            } catch (err) {
+                              setError(getFriendlyErrorMessage(err, 'تعذر إعادة إرسال الرابط.'));
+                            } finally {
+                              setLoading(false);
+                            }
+                          }}
+                          className="px-4 py-2.5 border border-[#E2D9C5] text-sm rounded-lg hover:bg-[#F3EDE0] cursor-pointer"
+                        >
+                          إعادة إرسال الرابط
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <form onSubmit={handleAcceptInvitation} className="space-y-4">
+                      <div className="p-3.5 bg-[#EEF5F1] border border-[#0D4A38]/30 rounded-xl flex items-center gap-2 text-xs text-[#0D4A38] font-semibold">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>
+                          تم التحقق من البريد <span dir="ltr">{firebaseUser.email}</span> — جاهز
+                          لتفعيل الصلاحيات.
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                            الاسم المعتمد
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={inviteFullName}
+                            onChange={(e) => setInviteFullName(e.target.value)}
+                            className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                            رقم الهاتف (اختياري)
+                          </label>
+                          <input
+                            type="tel"
+                            dir="ltr"
+                            value={invitePhone}
+                            onChange={(e) => setInvitePhone(e.target.value)}
+                            placeholder="01xxxxxxxxx"
+                            className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
+                          />
+                        </div>
+                      </div>
+
+                      {error && <p className="text-sm text-[#8F2D2D] leading-6">{error}</p>}
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="submit"
+                          disabled={loading}
+                          className="flex-1 py-3 px-6 bg-[#0D4A38] text-[#FAF7F0] text-sm font-semibold rounded-lg hover:bg-[#083628] disabled:opacity-60 cursor-pointer"
+                        >
+                          {loading
+                            ? 'جاري تفعيل الصلاحيات...'
+                            : 'تفعيل الحساب وتعيين الصلاحيات'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearPendingInviteToken();
+                            navigate('home');
+                          }}
+                          className="px-4 py-3 border border-[#E2D9C5] text-xs font-medium text-[#4B5851] rounded-lg hover:bg-[#F3EDE0] cursor-pointer"
+                        >
+                          إلغاء والعودة للصفحة الرئيسية
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )
+            ) : firebaseUser && !firebaseUser.emailVerified ? (
               <div className="py-6 text-center space-y-4">
                 <MailCheck className="w-10 h-10 text-[#B88E44] mx-auto" />
                 <h2 className="font-display text-2xl font-bold text-[#18201C]">
                   بانتظار تفعيل البريد الإلكتروني
                 </h2>
                 <p className="text-sm text-[#4B5851] leading-7">
-                  اضغط على رابط التحقق المرسل إلى <strong>{firebaseUser.email}</strong> ثم حدّث الحالة.
+                  اضغط على رابط التحقق المرسل إلى <strong>{firebaseUser.email}</strong> ثم حدّث
+                  الحالة.
                 </p>
                 {infoMessage && <p className="text-xs text-[#0D4A38] font-medium">{infoMessage}</p>}
                 {error && <p className="text-xs text-[#8F2D2D] font-medium">{error}</p>}
@@ -294,7 +704,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
                   <p className="text-sm text-[#4B5851]">
                     تم التحقق من هويتك كـ{' '}
                     <strong className="text-[#0D4A38]">
-                      {auth.role === 'admin' ? 'مدير النظام' : 'معلم معتمد'}
+                      {auth.role === 'admin'
+                        ? 'مدير عام النظام'
+                        : auth.role === 'manager'
+                        ? 'مدير الأكاديمية'
+                        : 'معلم معتمد'}
                     </strong>
                     .
                   </p>
@@ -337,7 +751,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">اسم الطالب</label>
+                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                        اسم الطالب
+                      </label>
                       <input
                         type="text"
                         value={fullName || auth?.name || ''}
@@ -347,7 +763,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
                       />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">رقم الواتساب</label>
+                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                        رقم الواتساب
+                      </label>
                       <input
                         type="tel"
                         required
@@ -361,7 +779,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">الدورة</label>
+                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                        الدورة
+                      </label>
                       <select
                         value={courseId}
                         onChange={(e) => setCourseId(e.target.value as CourseId)}
@@ -375,7 +795,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">الفئة العمرية</label>
+                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                        الفئة العمرية
+                      </label>
                       <select
                         value={ageGroup}
                         onChange={(e) => setAgeGroup(e.target.value)}
@@ -389,20 +811,28 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
                   </div>
 
                   <div>
-                    <label className="block text-sm font-medium text-[#18201C] mb-1.5">الأوقات المناسبة</label>
+                    <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                      الأوقات المناسبة
+                    </label>
                     <select
                       value={preferredSchedule}
                       onChange={(e) => setPreferredSchedule(e.target.value)}
                       className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
                     >
-                      <option value="الفترة الصباحية (9:00 - 12:00)">الفترة الصباحية (9:00 - 12:00)</option>
+                      <option value="الفترة الصباحية (9:00 - 12:00)">
+                        الفترة الصباحية (9:00 - 12:00)
+                      </option>
                       <option value="فترة العصر (3:00 - 6:00)">فترة العصر (3:00 - 6:00)</option>
-                      <option value="الفترة المسائية (6:00 - 10:00)">الفترة المسائية (6:00 - 10:00)</option>
+                      <option value="الفترة المسائية (6:00 - 10:00)">
+                        الفترة المسائية (6:00 - 10:00)
+                      </option>
                     </select>
                   </div>
 
                   <div>
-                    <label className="block text-sm font-medium text-[#18201C] mb-1.5">المستوى الحالي</label>
+                    <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                      المستوى الحالي
+                    </label>
                     <textarea
                       rows={2}
                       value={currentLevel}
@@ -419,109 +849,21 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
                     disabled={loading}
                     className="w-full inline-flex items-center justify-center gap-2 py-3 px-6 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
                   >
-                    <span>{loading ? 'جاري الإرسال...' : 'إرسال طلب الالتحاق لإدارة الأكاديمية'}</span>
+                    <span>
+                      {loading ? 'جاري الإرسال...' : 'إرسال طلب الالتحاق لإدارة الأكاديمية'}
+                    </span>
                     <ArrowLeft className="w-4 h-4" />
                   </button>
                 </form>
               )
-            ) : !isRegisterView ? (
-              /* UNIFIED LOGIN VIEW FOR ALL USERS (STUDENTS, TEACHERS, ADMINS) */
-              <div className="space-y-5">
-                <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E2D9C5]">
-                  <div className="flex items-center gap-2">
-                    <Lock className="w-5 h-5 text-[#0D4A38]" />
-                    <h2 className="font-display text-2xl font-bold text-[#18201C]">تسجيل الدخول</h2>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError('');
-                      setInfoMessage('');
-                      navigate('register');
-                    }}
-                    className="text-xs font-semibold text-[#0D4A38] hover:underline cursor-pointer"
-                  >
-                    طالب جديد؟ أنشئ حساباً
-                  </button>
-                </div>
-
-                <form onSubmit={handleUnifiedLogin} className="space-y-4">
-                  <div>
-                    <label htmlFor="unified-login-email" className="block text-sm font-medium text-[#18201C] mb-1.5">
-                      اسم المستخدم أو البريد الإلكتروني
-                    </label>
-                    <input
-                      id="unified-login-email"
-                      type="text"
-                      required
-                      autoComplete="username"
-                      value={loginEmail}
-                      onChange={(e) => setLoginEmail(e.target.value)}
-                      placeholder="username أو name@example.com"
-                      className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
-                    />
-                  </div>
-
-                  <div>
-                    <label htmlFor="unified-login-password" className="block text-sm font-medium text-[#18201C] mb-1.5">
-                      كلمة المرور
-                    </label>
-                    <input
-                      id="unified-login-password"
-                      type="password"
-                      required
-                      autoComplete="current-password"
-                      value={loginPassword}
-                      onChange={(e) => setLoginPassword(e.target.value)}
-                      placeholder="••••••••"
-                      className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
-                    />
-                  </div>
-
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      disabled={loading}
-                      onClick={() => void handleForgotPassword()}
-                      className="text-xs font-semibold text-[#0D4A38] hover:underline cursor-pointer"
-                    >
-                      نسيت كلمة المرور؟
-                    </button>
-                  </div>
-
-                  {infoMessage && <p className="text-sm text-[#0D4A38] font-medium">{infoMessage}</p>}
-                  {error && <p className="text-sm text-[#8F2D2D] leading-6">{error}</p>}
-
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="w-full py-3 px-5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-semibold rounded-lg hover:bg-[#083628] disabled:opacity-60 transition-colors cursor-pointer"
-                  >
-                    {loading ? 'جاري التحقق من الحساب...' : 'تسجيل الدخول'}
-                  </button>
-                </form>
-
-                <div className="relative flex items-center py-1">
-                  <div className="flex-grow border-t border-[#E2D9C5]" />
-                  <span className="mx-3 text-xs text-[#4B5851]">أو</span>
-                  <div className="flex-grow border-t border-[#E2D9C5]" />
-                </div>
-
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={handleGoogleLogin}
-                  className="w-full py-3 px-5 border border-[#0D4A38] text-[#0D4A38] text-sm font-semibold rounded-lg hover:bg-[#F3EDE0] disabled:opacity-60 transition-colors cursor-pointer"
-                >
-                  المتابعة بحساب Google
-                </button>
-              </div>
             ) : (
               /* STUDENT-ONLY PUBLIC REGISTRATION VIEW */
               <div className="space-y-5">
                 <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E2D9C5]">
                   <div>
-                    <h2 className="font-display text-2xl font-bold text-[#18201C]">تسجيل طالب جديد</h2>
+                    <h2 className="font-display text-2xl font-bold text-[#18201C]">
+                      تسجيل طالب جديد
+                    </h2>
                     <p className="text-xs text-[#4B5851] mt-0.5">
                       يُنشأ الحساب بصفة طالب وبانتظار موافقة إدارة الأكاديمية
                     </p>
@@ -531,18 +873,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
                     onClick={() => {
                       setError('');
                       setInfoMessage('');
-                      navigate('auth');
+                      focusHomepageLogin();
                     }}
                     className="text-xs font-semibold text-[#0D4A38] hover:underline cursor-pointer"
                   >
-                    لديك حساب؟ تسجيل الدخول
+                    لديك حساب؟ تسجيل الدخول من الصفحة الرئيسية
                   </button>
                 </div>
 
                 <button
                   type="button"
                   disabled={loading}
-                  onClick={handleGoogleLogin}
+                  onClick={handleGoogleAction}
                   className="w-full py-3 px-5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-semibold rounded-lg hover:bg-[#083628] disabled:opacity-60 transition-colors cursor-pointer"
                 >
                   {loading ? 'جاري الاتصال...' : 'التسجيل السريع بحساب Google'}
@@ -550,14 +892,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
 
                 <div className="relative flex items-center py-1">
                   <div className="flex-grow border-t border-[#E2D9C5]" />
-                  <span className="mx-3 text-xs text-[#4B5851]">أو إنشاء حساب طالب بالبريد الإلكتروني</span>
+                  <span className="mx-3 text-xs text-[#4B5851]">
+                    أو إنشاء حساب طالب بالبريد الإلكتروني
+                  </span>
                   <div className="flex-grow border-t border-[#E2D9C5]" />
                 </div>
 
                 <form onSubmit={handleStudentRegister} className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">الاسم الكامل</label>
+                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                        الاسم الكامل
+                      </label>
                       <input
                         type="text"
                         required
@@ -567,7 +913,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
                       />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">رقم الواتساب</label>
+                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                        رقم الواتساب
+                      </label>
                       <input
                         type="tel"
                         required
@@ -580,7 +928,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
                   </div>
 
                   <div>
-                    <label className="block text-sm font-medium text-[#18201C] mb-1.5">البريد الإلكتروني</label>
+                    <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                      البريد الإلكتروني
+                    </label>
                     <input
                       type="email"
                       required
@@ -592,7 +942,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">كلمة المرور</label>
+                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                        كلمة المرور
+                      </label>
                       <input
                         type="password"
                         required
@@ -603,7 +955,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
                       />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">تأكيد كلمة المرور</label>
+                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                        تأكيد كلمة المرور
+                      </label>
                       <input
                         type="password"
                         required
@@ -617,7 +971,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">الفئة العمرية</label>
+                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                        الفئة العمرية
+                      </label>
                       <select
                         value={ageGroup}
                         onChange={(e) => setAgeGroup(e.target.value)}
@@ -629,7 +985,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
                       </select>
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">المستوى الحالي (اختياري)</label>
+                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">
+                        المستوى الحالي (اختياري)
+                      </label>
                       <input
                         type="text"
                         value={currentLevel}
@@ -640,7 +998,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialView }) => {
                     </div>
                   </div>
 
-                  {infoMessage && <p className="text-sm text-[#0D4A38] font-medium">{infoMessage}</p>}
+                  {infoMessage && (
+                    <p className="text-sm text-[#0D4A38] font-medium">{infoMessage}</p>
+                  )}
                   {error && <p className="text-sm text-[#8F2D2D] leading-6">{error}</p>}
 
                   <button

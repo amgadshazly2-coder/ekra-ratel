@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { validateAdminBootstrapInput } from './scripts/bootstrap-admin';
 
 /**
- * Production Security Rules & Architecture Verification Suite (14 Required Scenarios)
+ * Production Security Rules & Unified Auth Verification Suite (20 Scenarios)
  * Combines static policy verification over firestore.rules / server.ts / frontend code
  * with runtime validation checks for the admin bootstrap helper.
  */
@@ -35,21 +35,21 @@ export const PRODUCTION_SECURITY_CASES: SecurityVerificationCase[] = [
   },
   {
     id: 'SEC-03',
-    description: '3. Admin account bootstrap idempotency & validation without hardcoded credentials',
+    description: '3. Super Admin account bootstrap idempotency & validation without hardcoded credentials',
     targetPath: 'scripts/bootstrap-admin.ts',
     operation: 'create',
     expected: 'ALLOWED',
   },
   {
     id: 'SEC-04',
-    description: '4. Teacher registration starts pending_interview, sends admin notification, and prevents self-approval',
+    description: '4. Teacher records cannot be publicly created or self-approved by teachers',
     targetPath: '/teacherApplications/{uid}',
-    operation: 'update',
+    operation: 'create',
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 'SEC-05',
-    description: '5. Admin approves teacher -> teacher gains approved teacher dashboard access but never admin privileges',
+    description: '5. Approved teacher/manager cannot write /admins/{uid} or escalate to Super Admin',
     targetPath: '/admins/{uid}',
     operation: 'create',
     expected: 'PERMISSION_DENIED',
@@ -77,7 +77,7 @@ export const PRODUCTION_SECURITY_CASES: SecurityVerificationCase[] = [
   },
   {
     id: 'SEC-09',
-    description: '9. Admin manually verifies payment and activates courseAccess subscription',
+    description: '9. Manager/Admin manually verifies payment and activates courseAccess subscription',
     targetPath: '/courseAccess/{accessId}',
     operation: 'create',
     expected: 'ALLOWED',
@@ -119,28 +119,42 @@ export const PRODUCTION_SECURITY_CASES: SecurityVerificationCase[] = [
   },
   {
     id: 'SEC-15',
-    description: '15. Public visitors see zero admin links; /secure-admin and 10-click logo trigger open admin verification gate without hints',
-    targetPath: '/secure-admin',
+    description: '15. Unauthenticated navbar omits redundant Login button; homepage #unified-login-card is the single unified login interface without role selector',
+    targetPath: 'src/components/Navbar.tsx',
     operation: 'get',
     expected: 'ALLOWED',
   },
   {
     id: 'SEC-16',
-    description: '16. Secret admin login rejects students/teachers (403 ADMIN_ONLY), enforces 5/15m brute-force rate limit, and sets HMAC HttpOnly cookie',
+    description: '16. Legacy /api/secure-admin/login endpoint returns 410 UNIFIED_LOGIN_ONLY; /api/auth/login enforces rate-limited unified authentication',
     targetPath: '/api/secure-admin/login',
     operation: 'post',
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 'SEC-17',
-    description: '17. /usernames index is admin-only in firestore.rules and unified /api/auth/login prevents username enumeration',
-    targetPath: '/usernames/{usernameId}',
-    operation: 'get',
+    description: '17. /usernames index is restricted strictly to Super Admins and /accountInvitations denies all client writes',
+    targetPath: '/accountInvitations/{inviteId}',
+    operation: 'create',
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 'SEC-18',
-    description: '18. Admin reset-password & delete-account routes enforce requireAdminCaller, SELF_DELETE_BLOCKED, and LAST_ADMIN_PROTECTED',
+    description: '18. Ordinary managers cannot create managers without delegation (MANAGER_PERMISSION_REQUIRED) and can never assign or modify Super Admin (SUPER_ADMIN_IMMUTABLE / SUPER_ADMIN_PROTECTED)',
+    targetPath: '/api/admin/accounts',
+    operation: 'post',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'SEC-19',
+    description: '19. Single-use invitations enforce matching email identity, expiry, and atomic single-use acceptance via Admin SDK transaction',
+    targetPath: '/api/invitations/accept',
+    operation: 'post',
+    expected: 'ALLOWED',
+  },
+  {
+    id: 'SEC-20',
+    description: '20. Account reset-password, setup-link, and delete-account enforce manager/admin hierarchy, SELF_DELETE_BLOCKED, and LAST_ADMIN_PROTECTED',
     targetPath: '/api/admin/accounts/{uid}',
     operation: 'delete',
     expected: 'PERMISSION_DENIED',
@@ -159,8 +173,12 @@ export function runStaticAndUnitSecurityChecks(): void {
   const footerText = readFileSync(resolve(root, 'src/components/Footer.tsx'), 'utf8');
   const journeyText = readFileSync(resolve(root, 'src/components/JourneyExplorer.tsx'), 'utf8');
   const homeText = readFileSync(resolve(root, 'src/pages/HomePage.tsx'), 'utf8');
+  const appText = readFileSync(resolve(root, 'src/App.tsx'), 'utf8');
+  const authPageText = readFileSync(resolve(root, 'src/pages/AuthPage.tsx'), 'utf8');
+  const modalText = readFileSync(resolve(root, 'src/components/AdminAccountManagerModal.tsx'), 'utf8');
+  const adminDashText = readFileSync(resolve(root, 'src/pages/AdminDashboard.tsx'), 'utf8');
 
-  assert.equal(PRODUCTION_SECURITY_CASES.length, 18, 'All 18 security verification scenarios must be cataloged.');
+  assert.equal(PRODUCTION_SECURITY_CASES.length, 20, 'All 20 security verification scenarios must be cataloged.');
 
   // 1. Zero hardcoded admin email or password anywhere in rules, server, or frontend Firebase lib
   assert.ok(!rulesText.includes('amgadshazly2@gmail.com'), 'firestore.rules must not contain hardcoded admin email');
@@ -168,14 +186,21 @@ export function runStaticAndUnitSecurityChecks(): void {
   assert.ok(!firebaseLibText.includes('amgadshazly2@gmail.com'), 'src/lib/firebase.ts must not contain hardcoded admin email');
   assert.ok(!contextText.includes('amgadshazly2@gmail.com'), 'AcademyContext.tsx must not contain hardcoded admin email');
 
-  // 2. Admin RBAC uses Firebase Custom Claims or /admins/{uid}
+  // 2. Super Admin + Manager RBAC in firestore.rules & server.ts
   assert.ok(
-    rulesText.includes("request.auth.token.admin == true") && rulesText.includes("request.auth.token.role == 'admin'"),
-    'firestore.rules must enforce Custom Claims for admin role'
+    rulesText.includes('function isSuperAdmin()') &&
+      rulesText.includes('function isManager()') &&
+      rulesText.includes('function isManagerOrAdmin()') &&
+      rulesText.includes('function isTargetSuperAdmin(uid)') &&
+      rulesText.includes("request.auth.token.admin == true") &&
+      rulesText.includes("request.auth.token.role == 'admin'"),
+    'firestore.rules must enforce Super Admin and Manager RBAC hierarchy'
   );
   assert.ok(
-    serverText.includes('decoded.admin === true') && serverText.includes("decoded.role === 'admin'"),
-    'server.ts must verify Custom Claims for admin access'
+    serverText.includes('isSuperAdminClaim') &&
+      serverText.includes('isManagerClaim') &&
+      serverText.includes('requireManagerOrAdminCaller'),
+    'server.ts must verify Super Admin and Manager claims/records'
   );
 
   // 3. Google sign-in error formatting includes actual runtime hostname
@@ -202,15 +227,15 @@ export function runStaticAndUnitSecurityChecks(): void {
     'student/teacher notification list rule must use single-field recipientUid check without requiring composite indexes'
   );
 
-  // 5. Strict role isolation: student-only public registration; teacher creation admin-only
+  // 5. Strict role isolation: student-only public registration; teacher/manager provisioning admin-only
   assert.ok(
     rulesText.includes("incoming().role == 'student'") &&
       !rulesText.includes("incoming().role in ['student', 'teacher']"),
-    'Users can only self-register publicly as student; teacher and admin self-registration must be blocked'
+    'Users can only self-register publicly as student; teacher, manager, and admin self-registration must be blocked'
   );
   assert.ok(
-    rulesText.includes("allow create: if isAdmin() && isValidId(teacherId)"),
-    'Teacher applications/profiles may only be created by authenticated admins'
+    rulesText.includes("allow create: if isManagerOrAdmin() && isValidId(teacherId)"),
+    'Teacher applications/profiles may only be created by authenticated managers/admins'
   );
   assert.ok(
     rulesText.includes("incoming().accountStatus == 'pending'"),
@@ -232,123 +257,146 @@ export function runStaticAndUnitSecurityChecks(): void {
     'Course materials must enforce active, non-expired, per-course subscription'
   );
 
-  // 6. Server Agora & F8 Admin Account Management protection
+  // 6. Server Agora, Method A direct provisioning + setup link, Method B invitations & RBAC protections
   assert.ok(
     serverText.includes('TEACHER_NOT_APPROVED') && serverText.includes('SUBSCRIPTION_EXPIRED'),
     'server.ts must enforce approved teacher check and active non-expired subscription on Agora token route'
   );
   assert.ok(
     serverText.includes('isLessonMember'),
-    'server.ts /api/agora/usage must verify lesson membership or admin status'
+    'server.ts /api/agora/usage must verify lesson membership or staff status'
+  );
+  assert.ok(
+    serverText.includes("app.post('/api/auth/login'") &&
+      serverText.includes("app.post('/api/secure-admin/login'") &&
+      serverText.includes("code: 'UNIFIED_LOGIN_ONLY'"),
+    'server.ts must expose unified /api/auth/login and retire /api/secure-admin/login with 410 UNIFIED_LOGIN_ONLY'
   );
   assert.ok(
     serverText.includes("app.get('/api/admin/accounts'") &&
       serverText.includes("app.post('/api/admin/accounts'") &&
+      serverText.includes("app.post('/api/admin/accounts/:uid/setup-link'") &&
       serverText.includes("app.patch('/api/admin/accounts/:uid'") &&
-      serverText.includes('requireAdminCaller(req)'),
-    'server.ts must protect all /api/admin/accounts routes with requireAdminCaller'
-  );
-  assert.ok(
-    serverText.includes('SELF_SUSPEND_BLOCKED') &&
+      serverText.includes("app.post('/api/admin/accounts/:uid/reset-password'") &&
+      serverText.includes("app.delete('/api/admin/accounts/:uid'") &&
+      serverText.includes('SUPER_ADMIN_IMMUTABLE') &&
+      serverText.includes('SUPER_ADMIN_PROTECTED') &&
+      serverText.includes('MANAGER_PERMISSION_REQUIRED') &&
+      serverText.includes('SELF_SUSPEND_BLOCKED') &&
       serverText.includes('SELF_DEMOTE_BLOCKED') &&
-      serverText.includes('auditLogs'),
-    'server.ts must block self-suspend/demote and write auditLogs for account management actions'
+      serverText.includes('SELF_DELETE_BLOCKED') &&
+      serverText.includes('LAST_ADMIN_PROTECTED') &&
+      serverText.includes('RATE_LIMIT_PATH'),
+    'server.ts must enforce full manager/Super Admin RBAC protections across all /api/admin/accounts routes'
+  );
+  assert.ok(
+    serverText.includes("app.get('/api/admin/invitations'") &&
+      serverText.includes("app.post('/api/admin/invitations'") &&
+      serverText.includes("app.delete('/api/admin/invitations/:inviteId'") &&
+      serverText.includes("app.get('/api/invitations/verify'") &&
+      serverText.includes("app.post('/api/invitations/accept'") &&
+      serverText.includes('INVITE_ALREADY_USED') &&
+      serverText.includes('INVITE_EMAIL_MISMATCH') &&
+      serverText.includes('INVITE_EXPIRED'),
+    'server.ts must implement single-use expiring invitation management and atomic verification/acceptance'
   );
 
-  // 7. Unified Auth, no legacy separate login pages, and guarded F8 shortcut
-  const appText = readFileSync(resolve(root, 'src/App.tsx'), 'utf8');
-  const authPageText = readFileSync(resolve(root, 'src/pages/AuthPage.tsx'), 'utf8');
-  const modalText = readFileSync(resolve(root, 'src/components/AdminAccountManagerModal.tsx'), 'utf8');
-
+  // 7. Single Unified Login on Homepage, Redundant Navbar Login Removed, No Duplicate Login Page/Modal
   assert.ok(
-    !appText.includes('StudentAuthPage') && !appText.includes('TeacherAuthPage'),
-    'Legacy separate StudentAuthPage and TeacherAuthPage must be removed from App.tsx'
+    !navbarText.includes("auth ? 'لوحة الحساب' : 'تسجيل الدخول'") &&
+      !navbarText.includes('تسجيل الدخول الموحد') &&
+      !navbarText.includes('registerLogoSecretClick') &&
+      navbarText.includes("auth?.role === 'admin'"),
+    'Navbar must remove unauthenticated login button and secret click triggers'
   );
   assert.ok(
-    appText.includes("e.key !== 'F8'") &&
-      appText.includes('isEditableElement') &&
-      appText.includes("auth?.role === 'admin'"),
-    'App.tsx must guard F8 against editable elements and non-admin users'
+    homeText.includes('id="unified-login-card"') &&
+      homeText.includes('handleStandardLogin') &&
+      homeText.includes('handleGoogleLogin') &&
+      homeText.includes('handleForgotPassword') &&
+      !homeText.includes('registerLogoSecretClick') &&
+      !homeText.includes('roleSelect'),
+    'HomePage must retain the single #unified-login-card without role selectors or secret triggers'
   );
   assert.ok(
-    authPageText.includes('handleUnifiedLogin') &&
-      authPageText.includes('redirectByRole') &&
-      !authPageText.includes('setSelectedRole'),
-    'AuthPage must provide unified login with automatic role redirect and zero role selector'
-  );
-  assert.ok(
-    modalText.includes("auth?.role === 'admin'") && modalText.includes('createManagedAccount'),
-    'AdminAccountManagerModal must verify admin status and support creating teachers and admins'
-  );
-  assert.ok(
-    contextText.includes('getIdTokenResult') && !contextText.includes('submitTeacherApplication'),
-    'AcademyContext must resolve role from Custom Claims and remove public teacher registration'
-  );
-
-  // 8. Secret Admin Entry (/secure-admin + 10-click logo), public isolation, /usernames & rate limits
-  assert.ok(
-    navbarText.includes("auth?.role === 'admin'") && navbarText.includes('registerLogoSecretClick'),
-    'Navbar must hide admin link from non-admins and wire 10-click logo trigger'
-  );
-  assert.ok(
-    footerText.includes("auth?.role === 'admin'") && footerText.includes('registerLogoSecretClick'),
-    'Footer must hide admin link from non-admins and wire 10-click logo trigger'
+    !footerText.includes('registerLogoSecretClick') && footerText.includes("auth?.role === 'manager'"),
+    'Footer must remove secret triggers and expose admin dashboard only to admin/manager'
   );
   assert.ok(
     !journeyText.includes("id: 'admin'") && !journeyText.includes('admin-dashboard'),
     'JourneyExplorer must not expose admin portal links to public visitors'
   );
   assert.ok(
-    homeText.includes('registerLogoSecretClick') &&
-      homeText.includes('type="text"') &&
-      authPageText.includes('type="text"'),
-    'HomePage and AuthPage must support username or email login and hero 10-click trigger'
+    !appText.includes('StudentAuthPage') &&
+      !appText.includes('TeacherAuthPage') &&
+      !appText.includes('initialView') &&
+      appText.includes("e.key !== 'F8'") &&
+      appText.includes('isEditableElement') &&
+      appText.includes("auth?.role === 'manager'"),
+    'App.tsx must route auth to HomePage, remove legacy auth pages/props, and guard F8 for admin/manager'
   );
   assert.ok(
-    contextText.includes("'/secure-admin'") &&
-      contextText.includes('SECRET_LOGO_REQUIRED_CLICKS = 10') &&
-      contextText.includes('SECRET_LOGO_WINDOW_MS = 5000'),
-    'AcademyContext must support /secure-admin and 10 clicks within 5000ms'
+    !authPageText.includes('handleUnifiedLogin') &&
+      !authPageText.includes('loginWithEmail') &&
+      authPageText.includes('pendingInviteToken') &&
+      authPageText.includes('acceptInvitation') &&
+      authPageText.includes('registerWithEmail'),
+    'AuthPage must not contain a duplicate login form and must serve invite activation and student-only registration'
   );
   assert.ok(
-    rulesText.includes('match /usernames/{usernameId}') &&
-      rulesText.includes('allow get, list, create, update, delete: if isAdmin();'),
-    'firestore.rules must restrict /usernames collection strictly to admins'
+    !modalText.includes('loginToSecretAdminPortal') &&
+      !modalText.includes('<option value="admin">') &&
+      modalText.includes("auth?.role === 'manager'") &&
+      modalText.includes('createManagedAccount') &&
+      modalText.includes('createInvitation') &&
+      modalText.includes('generateManagedAccountSetupLink'),
+    'AdminAccountManagerModal must remove Phase 1 secret login, support Method A & B provisioning, and never expose Super Admin promotion'
   );
   assert.ok(
-    serverText.includes("app.post('/api/secure-admin/login'") &&
-      serverText.includes("app.post('/api/auth/login'") &&
-      serverText.includes("app.post('/api/admin/accounts/:uid/reset-password'") &&
-      serverText.includes("app.delete('/api/admin/accounts/:uid'") &&
-      serverText.includes('LAST_ADMIN_PROTECTED') &&
-      serverText.includes('SELF_DELETE_BLOCKED') &&
-      serverText.includes('RATE_LIMIT_PATH'),
-    'server.ts must implement rate-limited secret admin portal, username auth, reset-password, and guarded delete'
+    adminDashText.includes("allowedRoles={['admin', 'manager']}"),
+    'AdminDashboard must allow both Super Admin and Manager roles'
+  );
+  assert.ok(
+    contextText.includes('getIdTokenResult') &&
+      contextText.includes('focusHomepageLogin') &&
+      !contextText.includes('submitTeacherApplication') &&
+      !contextText.includes('loginToSecretAdminPortal') &&
+      !contextText.includes('registerLogoSecretClick'),
+    'AcademyContext must resolve role from Custom Claims, expose focusHomepageLogin, and remove legacy secret portal/public teacher registration'
   );
 
-  // Verify 10-click / 5-second rolling window behavior
-  const trackerSim = (clicks: number[], windowMs = 5000, required = 10): boolean => {
-    let buffer: number[] = [];
-    let opened = false;
-    for (const ts of clicks) {
-      buffer = buffer.filter((t) => ts - t <= windowMs);
-      buffer.push(ts);
-      if (buffer.length >= required) {
-        opened = true;
-        buffer = [];
-      }
-    }
-    return opened;
-  };
-  assert.equal(trackerSim([0, 200, 400, 600, 800, 1000, 1200, 1400, 1600]), false, '9 clicks must NOT open portal');
-  assert.equal(trackerSim([0, 100, 200, 300, 400, 6000, 6100, 6200, 6300, 6400, 6500]), false, 'Stale clicks after 5s timeout must reset and NOT open on 6th recent click');
-  assert.equal(trackerSim([0, 200, 400, 600, 800, 1000, 1200, 1400, 1600, 1800]), true, '10 clicks within 5s must open portal');
+  // 8. Firestore Rules /usernames & /accountInvitations protection
+  assert.ok(
+    rulesText.includes('match /usernames/{usernameId}') &&
+      rulesText.includes('allow get, list, create, update, delete: if isSuperAdmin();'),
+    'firestore.rules must restrict /usernames strictly to Super Admins'
+  );
+  assert.ok(
+    rulesText.includes('match /accountInvitations/{inviteId}') &&
+      rulesText.includes('allow get, list: if isManagerOrAdmin();') &&
+      rulesText.includes('allow create, update, delete: if false;'),
+    'firestore.rules must deny all client writes to /accountInvitations'
+  );
 
   // 9. Blueprint schema synchronization
   const blueprint = JSON.parse(blueprintText);
-  assert.ok(blueprint.entities?.AcademyNotification && blueprint.firestore?.['/notifications/{notificationId}'], 'Blueprint must define AcademyNotification entity and path');
-  assert.ok(blueprint.entities?.UsernameIndex && blueprint.firestore?.['/usernames/{usernameId}'], 'Blueprint must define UsernameIndex entity and /usernames path');
-  assert.deepEqual(blueprint.entities.UserProfile.properties.role.enum, ['student', 'teacher', 'admin']);
+  assert.ok(
+    blueprint.entities?.AcademyNotification && blueprint.firestore?.['/notifications/{notificationId}'],
+    'Blueprint must define AcademyNotification entity and path'
+  );
+  assert.ok(
+    blueprint.entities?.UsernameIndex && blueprint.firestore?.['/usernames/{usernameId}'],
+    'Blueprint must define UsernameIndex entity and /usernames path'
+  );
+  assert.ok(
+    blueprint.entities?.AccountInvitation && blueprint.firestore?.['/accountInvitations/{inviteId}'],
+    'Blueprint must define AccountInvitation entity and /accountInvitations path'
+  );
+  assert.deepEqual(
+    blueprint.entities.UserProfile.properties.role.enum,
+    ['student', 'teacher', 'manager', 'admin'],
+    'UserProfile.role enum must include student, teacher, manager, and admin'
+  );
 
   // 10. Admin bootstrap validation checks
   assert.equal(validateAdminBootstrapInput('', 'Abcd1234').valid, false, 'Empty email must fail');
@@ -368,6 +416,7 @@ const isEntrypoint =
 
 if (isEntrypoint) {
   runStaticAndUnitSecurityChecks();
-  console.log(`PASS: Verified ${PRODUCTION_SECURITY_CASES.length} security scenarios, unified auth, F8 guards, & admin bootstrap validation.`);
+  console.log(
+    `PASS: Verified ${PRODUCTION_SECURITY_CASES.length} security scenarios, unified homepage login, 4-role RBAC, Method A/B provisioning, & admin bootstrap validation.`
+  );
 }
-

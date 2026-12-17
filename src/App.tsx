@@ -55,12 +55,12 @@ const AppShell: React.FC = () => {
       }
 
       // Strictly do nothing if visitor, student, teacher, unverified, or suspended
-      const isAuthorizedAdmin = Boolean(
+      const isAuthorizedStaff = Boolean(
         firebaseUser?.emailVerified &&
-          auth?.role === 'admin' &&
+          (auth?.role === 'admin' || auth?.role === 'manager') &&
           auth?.accountStatus === 'approved'
       );
-      if (!isAuthorizedAdmin) {
+      if (!isAuthorizedStaff) {
         return;
       }
 
@@ -95,9 +95,9 @@ const AppShell: React.FC = () => {
       case 'course-detail':
         return <CourseDetailPage />;
       case 'auth':
-        return <AuthPage initialView="login" />;
+        return <HomePage />;
       case 'register':
-        return <AuthPage initialView="register" />;
+        return <AuthPage />;
       case 'student-dashboard':
         return <StudentDashboard />;
       case 'teacher-dashboard':

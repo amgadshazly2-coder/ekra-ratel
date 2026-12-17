@@ -29,12 +29,33 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    function isAdmin() {
+    function isSuperAdmin() {
       return isVerifiedUser() && (
+        request.auth.token.superAdmin == true ||
         request.auth.token.admin == true ||
         request.auth.token.role == 'admin' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
+    }
+
+    function isManager() {
+      return isVerifiedUser() && isNotSuspendedUser(request.auth.uid) && (
+        request.auth.token.role == 'manager' ||
+        request.auth.token.manager == true ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manager'
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'approved')
+      );
+    }
+
+    function isManagerOrAdmin() {
+      return isSuperAdmin() || isManager();
+    }
+
+    function isTargetSuperAdmin(uid) {
+      return exists(/databases/$(database)/documents/admins/$(uid))
+        || (exists(/databases/$(database)/documents/users/$(uid))
+            && get(/databases/$(database)/documents/users/$(uid)).data.role == 'admin');
     }
 
     function isValidCourseId(courseId) {
@@ -103,12 +124,13 @@ service cloud.firestore {
     // ---------------------------------------------------------
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'username', 'displayName', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'displayName', 'role', 'accountStatus', 'canManageManagers', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && (!('username' in data) || (data.username is string && data.username.size() >= 3 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9._\\-]+$')))
         && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100
-        && data.role in ['student', 'teacher', 'admin']
+        && data.role in ['student', 'teacher', 'manager', 'admin']
         && data.accountStatus in ['pending', 'approved', 'suspended']
+        && (!('canManageManagers' in data) || data.canManageManagers is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -324,7 +346,7 @@ service cloud.firestore {
         ])
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100
-        && data.role in ['student', 'teacher', 'admin']
+        && data.role in ['student', 'teacher', 'manager', 'admin']
         && data.state in ['waiting', 'in_room', 'left']
         && data.audioEnabled is bool
         && data.videoEnabled is bool
@@ -429,7 +451,7 @@ service cloud.firestore {
           'recipientRole', 'recipientUid', 'type', 'title', 'message',
           'relatedCollection', 'relatedId', 'actorUid', 'read', 'createdAt'
         ])
-        && data.recipientRole in ['admin', 'teacher', 'student']
+        && data.recipientRole in ['admin', 'manager', 'teacher', 'student']
         && data.recipientUid is string && data.recipientUid.size() <= 128
         && data.type in [
           'teacher_application', 'enrollment_request',
@@ -526,30 +548,39 @@ service cloud.firestore {
     // ---------------------------------------------------------
 
     match /users/{userId} {
-      allow get: if isVerifiedUser() && isValidId(userId) && (isAdmin() || request.auth.uid == userId);
-      allow list: if isAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
+      allow get: if isVerifiedUser() && isValidId(userId) && (isManagerOrAdmin() || request.auth.uid == userId);
+      allow list: if isManagerOrAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
 
-      // CRITICAL RULE: Only students may self-register publicly and start in 'pending' status until admin approval.
-      // Public creation of 'teacher' or 'admin' roles is strictly prohibited.
+      // CRITICAL RULE: Only students may self-register publicly and start in 'pending' status until manager/admin approval.
+      // Public creation of 'teacher', 'manager', or 'admin' roles is strictly prohibited.
       allow create: if isVerifiedUser() && isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == userId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isSuperAdmin() ||
           (userId == request.auth.uid
             && incoming().role == 'student'
-            && incoming().accountStatus == 'pending')
+            && incoming().accountStatus == 'pending'
+            && !('canManageManagers' in incoming()))
         );
 
+      // Ordinary managers cannot modify Super Admin accounts, other managers, roles, or canManageManagers directly.
       allow update: if isVerifiedUser() && isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isSuperAdmin() ||
+          (isManager()
+            && !isTargetSuperAdmin(userId)
+            && existing().role in ['student', 'teacher']
+            && incoming().role == existing().role
+            && (!('canManageManagers' in incoming()) || incoming().canManageManagers == false)
+            && incoming().accountStatus in ['pending', 'approved', 'suspended']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'updatedAt'])) ||
           (request.auth.uid == userId
             && existing().accountStatus != 'suspended'
             && incoming().role == existing().role
@@ -557,38 +588,42 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
         );
 
-      allow delete: if isAdmin() && isValidId(userId);
+      allow delete: if isSuperAdmin() && isValidId(userId) && userId != request.auth.uid;
 
       match /private/{infoId} {
-        allow get, list: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+        allow get, list: if isVerifiedUser() && isValidId(userId) && (
+          request.auth.uid == userId ||
+          isSuperAdmin() ||
+          (isManager() && !isTargetSuperAdmin(userId))
+        );
 
         allow create: if isVerifiedUser() && isValidId(userId) && isValidId(infoId)
           && isValidUserPrivateInfo(incoming())
           && incoming().uid == userId
           && incoming().updatedAt == request.time
-          && (isAdmin() || (request.auth.uid == userId && existsAfter(/databases/$(database)/documents/users/$(userId))));
+          && (isSuperAdmin() || (request.auth.uid == userId && existsAfter(/databases/$(database)/documents/users/$(userId))));
 
         allow update: if isVerifiedUser() && isValidId(userId) && isValidId(infoId)
           && isValidUserPrivateInfo(incoming())
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
-          && (isAdmin() || (
+          && (isSuperAdmin() || (
             request.auth.uid == userId
             && isNotSuspendedUser(userId)
             && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'ageGroup', 'learningLevel', 'updatedAt'])
           ));
 
-        allow delete: if isAdmin() && isValidId(userId) && isValidId(infoId);
+        allow delete: if isSuperAdmin() && isValidId(userId) && isValidId(infoId);
       }
 
       match /quranProgress/{surahId} {
-        allow get, list: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+        allow get, list: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isManagerOrAdmin());
 
         allow create: if isVerifiedUser() && isValidId(userId) && isValidId(surahId)
           && isValidQuranProgress(incoming())
           && incoming().uid == userId
           && incoming().updatedAt == request.time
-          && (isAdmin() || (request.auth.uid == userId && existsAfter(/databases/$(database)/documents/users/$(userId))));
+          && (isManagerOrAdmin() || (request.auth.uid == userId && existsAfter(/databases/$(database)/documents/users/$(userId))));
 
         allow update: if isVerifiedUser() && isValidId(userId) && isValidId(surahId)
           && isValidQuranProgress(incoming())
@@ -596,81 +631,86 @@ service cloud.firestore {
           && incoming().surahNumber == existing().surahNumber
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'repetitions', 'memorizedAyahs', 'revisionAyahs', 'updatedAt'])
           && incoming().updatedAt == request.time
-          && (request.auth.uid == userId || isAdmin());
+          && (request.auth.uid == userId || isManagerOrAdmin());
 
-        allow delete: if isAdmin() && isValidId(userId) && isValidId(surahId);
+        allow delete: if isSuperAdmin() && isValidId(userId) && isValidId(surahId);
       }
 
       match /quranState/{stateId} {
-        allow get, list: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+        allow get, list: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isManagerOrAdmin());
 
         allow create: if isVerifiedUser() && isValidId(userId) && isValidId(stateId)
           && isValidQuranState(incoming())
           && incoming().uid == userId
           && incoming().updatedAt == request.time
-          && (isAdmin() || (request.auth.uid == userId && existsAfter(/databases/$(database)/documents/users/$(userId))));
+          && (isManagerOrAdmin() || (request.auth.uid == userId && existsAfter(/databases/$(database)/documents/users/$(userId))));
 
         allow update: if isVerifiedUser() && isValidId(userId) && isValidId(stateId)
           && isValidQuranState(incoming())
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
-          && (request.auth.uid == userId || isAdmin());
+          && (request.auth.uid == userId || isManagerOrAdmin());
 
-        allow delete: if isAdmin() && isValidId(userId) && isValidId(stateId);
+        allow delete: if isSuperAdmin() && isValidId(userId) && isValidId(stateId);
       }
 
       match /quranBookmarks/{bookmarkId} {
-        allow get, list: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+        allow get, list: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isManagerOrAdmin());
 
         allow create: if isVerifiedUser() && isValidId(userId) && isValidId(bookmarkId)
           && isValidQuranBookmark(incoming())
           && incoming().uid == userId
           && incoming().createdAt == request.time
-          && (isAdmin() || (request.auth.uid == userId && existsAfter(/databases/$(database)/documents/users/$(userId))));
+          && (isManagerOrAdmin() || (request.auth.uid == userId && existsAfter(/databases/$(database)/documents/users/$(userId))));
 
         allow update: if false;
 
         allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(bookmarkId)
-          && (request.auth.uid == userId || isAdmin());
+          && (request.auth.uid == userId || isSuperAdmin());
       }
 
       match /quranRevisions/{revisionId} {
-        allow get, list: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+        allow get, list: if isVerifiedUser() && isValidId(userId) && (request.auth.uid == userId || isManagerOrAdmin());
 
         allow create: if isVerifiedUser() && isValidId(userId) && isValidId(revisionId)
           && isValidQuranRevisionEntry(incoming())
           && incoming().uid == userId
           && incoming().reviewedAt == request.time
-          && (isAdmin() || (request.auth.uid == userId && existsAfter(/databases/$(database)/documents/users/$(userId))));
+          && (isManagerOrAdmin() || (request.auth.uid == userId && existsAfter(/databases/$(database)/documents/users/$(userId))));
 
         allow update: if false;
 
-        allow delete: if isAdmin() && isValidId(userId) && isValidId(revisionId);
+        allow delete: if isSuperAdmin() && isValidId(userId) && isValidId(revisionId);
       }
     }
 
     match /admins/{adminId} {
-      allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isAdmin() && isValidId(adminId) && isValidAdminMarker(incoming()) && incoming().grantedAt == request.time;
+      allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin() && isValidId(adminId) && isValidAdminMarker(incoming()) && incoming().grantedAt == request.time;
       allow update: if false;
-      allow delete: if isAdmin() && isValidId(adminId);
+      allow delete: if isSuperAdmin() && isValidId(adminId) && adminId != request.auth.uid;
     }
 
     match /usernames/{usernameId} {
-      allow get, list, create, update, delete: if isAdmin();
+      allow get, list, create, update, delete: if isSuperAdmin();
+    }
+
+    match /accountInvitations/{inviteId} {
+      allow get, list: if isManagerOrAdmin();
+      allow create, update, delete: if false;
     }
 
     match /courses/{courseId} {
       allow get, list: if true;
-      allow create: if isAdmin() && isValidId(courseId) && isValidCourse(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isAdmin() && isValidId(courseId) && isValidCourse(incoming()) && incoming().id == existing().id && incoming().updatedAt == request.time;
-      allow delete: if isAdmin() && isValidId(courseId);
+      allow create: if isManagerOrAdmin() && isValidId(courseId) && isValidCourse(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isManagerOrAdmin() && isValidId(courseId) && isValidCourse(incoming()) && incoming().id == existing().id && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(courseId);
 
       // Paid / Restricted per-course materials: strictly gated per courseId & active non-expired subscription
       match /materials/{materialId} {
         allow get, list: if isVerifiedUser() && isValidId(courseId) && isValidCourseId(courseId) && (
-          isAdmin() ||
+          isManagerOrAdmin() ||
           isApprovedTeacherForCourse(request.auth.uid, courseId) ||
           hasActiveCourseAccess(request.auth.uid, courseId)
         );
@@ -681,27 +721,27 @@ service cloud.firestore {
           && incoming().courseId == courseId
           && incoming().updatedByUid == request.auth.uid
           && incoming().updatedAt == request.time
-          && (isAdmin() || isApprovedTeacherForCourse(request.auth.uid, courseId));
+          && (isManagerOrAdmin() || isApprovedTeacherForCourse(request.auth.uid, courseId));
 
         allow delete: if isVerifiedUser()
           && isValidId(courseId) && isValidCourseId(courseId) && isValidId(materialId)
-          && (isAdmin() || isApprovedTeacherForCourse(request.auth.uid, courseId));
+          && (isManagerOrAdmin() || isApprovedTeacherForCourse(request.auth.uid, courseId));
       }
     }
 
     match /courseAccess/{accessId} {
       allow get: if isVerifiedUser() && isValidId(accessId) && (
-        isAdmin() ||
+        isManagerOrAdmin() ||
         existing().studentId == request.auth.uid ||
         (isApprovedTeacher(request.auth.uid) && existing().assignedTeacherId == request.auth.uid)
       );
       allow list: if isVerifiedUser() && (
-        isAdmin() ||
+        isManagerOrAdmin() ||
         resource.data.studentId == request.auth.uid ||
         (isApprovedTeacher(request.auth.uid) && resource.data.assignedTeacherId == request.auth.uid)
       );
 
-      allow create: if isAdmin() && isValidId(accessId)
+      allow create: if isManagerOrAdmin() && isValidId(accessId)
         && isValidCourseAccess(incoming())
         && accessId == incoming().studentId + '__' + incoming().courseId
         && incoming().updatedByUid == request.auth.uid
@@ -713,7 +753,7 @@ service cloud.firestore {
         && incoming().courseId == existing().courseId
         && incoming().updatedAt == request.time
         && (
-          (isAdmin() && incoming().updatedByUid == request.auth.uid) ||
+          (isManagerOrAdmin() && incoming().updatedByUid == request.auth.uid) ||
           (isApprovedTeacher(request.auth.uid)
             && existing().assignedTeacherId == request.auth.uid
             && existing().status == 'active'
@@ -731,17 +771,17 @@ service cloud.firestore {
             ))
         );
 
-      allow delete: if isAdmin() && isValidId(accessId);
+      allow delete: if isManagerOrAdmin() && isValidId(accessId);
     }
 
     match /enrollments/{enrollmentId} {
       allow get: if isVerifiedUser() && isValidId(enrollmentId) && (
-        isAdmin() ||
+        isManagerOrAdmin() ||
         existing().studentId == request.auth.uid ||
         (isApprovedTeacher(request.auth.uid) && existing().assignedTeacherId == request.auth.uid)
       );
       allow list: if isVerifiedUser() && (
-        isAdmin() ||
+        isManagerOrAdmin() ||
         resource.data.studentId == request.auth.uid ||
         (isApprovedTeacher(request.auth.uid) && resource.data.assignedTeacherId == request.auth.uid)
       );
@@ -751,7 +791,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isManagerOrAdmin() ||
           (incoming().studentId == request.auth.uid
             && isNotSuspendedUser(request.auth.uid)
             && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
@@ -777,7 +817,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isManagerOrAdmin() ||
           (isApprovedTeacher(request.auth.uid)
             && existing().assignedTeacherId == request.auth.uid
             && existing().status == 'approved_assigned'
@@ -796,15 +836,15 @@ service cloud.firestore {
             ))
         );
 
-      allow delete: if isAdmin() && isValidId(enrollmentId);
+      allow delete: if isManagerOrAdmin() && isValidId(enrollmentId);
     }
 
     match /teacherApplications/{teacherId} {
-      allow get: if isVerifiedUser() && isValidId(teacherId) && (isAdmin() || teacherId == request.auth.uid);
-      allow list: if isAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
+      allow get: if isVerifiedUser() && isValidId(teacherId) && (isManagerOrAdmin() || teacherId == request.auth.uid);
+      allow list: if isManagerOrAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
 
-      // Only authenticated administrators may create official teacher records (via F8 Admin Account Manager).
-      allow create: if isAdmin() && isValidId(teacherId)
+      // Only authenticated managers/admins may create official teacher records (or via Admin SDK provisioning).
+      allow create: if isManagerOrAdmin() && isValidId(teacherId)
         && isValidTeacherApplication(incoming())
         && incoming().uid == teacherId
         && incoming().createdAt == request.time
@@ -816,24 +856,24 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isManagerOrAdmin() ||
           (teacherId == request.auth.uid
             && isNotSuspendedUser(request.auth.uid)
             && existing().status != 'rejected'
             && incoming().diff(existing()).affectedKeys().hasOnly(['availabilityWindows', 'weeklyHours', 'recitationNote', 'updatedAt']))
         );
 
-      allow delete: if isAdmin() && isValidId(teacherId);
+      allow delete: if isManagerOrAdmin() && isValidId(teacherId);
     }
 
     match /lessons/{lessonId} {
-      // Strictly gate lesson reads on admin or approved account status
+      // Strictly gate lesson reads on manager/admin or approved account status
       allow get: if isVerifiedUser() && isValidId(lessonId) && (
-        isAdmin() ||
+        isManagerOrAdmin() ||
         (isApprovedUser(request.auth.uid) && isLessonMemberData(existing(), request.auth.uid))
       );
       allow list: if isVerifiedUser() && (
-        isAdmin() ||
+        isManagerOrAdmin() ||
         (isApprovedUser(request.auth.uid) && isLessonMemberData(resource.data, request.auth.uid))
       );
 
@@ -843,7 +883,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isManagerOrAdmin() ||
           (incoming().teacherId == request.auth.uid
             && isApprovedTeacher(request.auth.uid)
             && get(/databases/$(database)/documents/enrollments/$(incoming().enrollmentId)).data.assignedTeacherId == request.auth.uid
@@ -861,7 +901,7 @@ service cloud.firestore {
         && (!('startedAt' in incoming().diff(existing()).affectedKeys()) || incoming().startedAt == request.time)
         && (!('endedAt' in incoming().diff(existing()).affectedKeys()) || incoming().endedAt == request.time)
         && (
-          isAdmin() ||
+          isManagerOrAdmin() ||
           (isApprovedTeacher(request.auth.uid)
             && existing().teacherId == request.auth.uid
             && existing().status != 'completed'
@@ -872,23 +912,24 @@ service cloud.firestore {
             ]))
         );
 
-      allow delete: if isAdmin() && isValidId(lessonId);
+      allow delete: if isManagerOrAdmin() && isValidId(lessonId);
 
       match /participants/{participantUid} {
         allow get: if isVerifiedUser() && isValidId(lessonId) && isValidId(participantUid)
-          && (isAdmin() || (isApprovedUser(request.auth.uid) && isLessonMember(lessonId, request.auth.uid)));
+          && (isManagerOrAdmin() || (isApprovedUser(request.auth.uid) && isLessonMember(lessonId, request.auth.uid)));
         allow list: if isVerifiedUser()
-          && (isAdmin() || (isApprovedUser(request.auth.uid) && isLessonMember(lessonId, request.auth.uid)));
+          && (isManagerOrAdmin() || (isApprovedUser(request.auth.uid) && isLessonMember(lessonId, request.auth.uid)));
 
         allow create: if isVerifiedUser() && isValidId(lessonId) && isValidId(participantUid)
           && participantUid == request.auth.uid
           && isValidLessonParticipant(incoming())
           && incoming().uid == request.auth.uid
-          && isLessonMember(lessonId, request.auth.uid)
+          && (isLessonMember(lessonId, request.auth.uid) || isManagerOrAdmin())
           && incoming().joinedAt == request.time
           && incoming().updatedAt == request.time
           && ((incoming().role == 'teacher' && isApprovedTeacher(request.auth.uid) && isLessonTeacher(lessonId, request.auth.uid))
-              || (incoming().role == 'admin' && isAdmin())
+              || (incoming().role == 'admin' && isSuperAdmin())
+              || (incoming().role == 'manager' && isManager())
               || (incoming().role == 'student' && hasActiveCourseAccess(request.auth.uid, lessonCourseId(lessonId))));
 
         allow update: if isVerifiedUser() && isValidId(lessonId) && isValidId(participantUid)
@@ -898,7 +939,7 @@ service cloud.firestore {
           && incoming().joinedAt == existing().joinedAt
           && incoming().updatedAt == request.time
           && (
-            isAdmin() ||
+            isManagerOrAdmin() ||
             (isApprovedTeacher(request.auth.uid)
               && isLessonTeacher(lessonId, request.auth.uid)
               && incoming().diff(existing()).affectedKeys().hasOnly(['state', 'updatedAt'])) ||
@@ -913,14 +954,14 @@ service cloud.firestore {
                       && get(/databases/$(database)/documents/lessons/$(lessonId)).data.status == 'in_progress')))
           );
 
-        allow delete: if isAdmin() && isValidId(lessonId) && isValidId(participantUid);
+        allow delete: if isManagerOrAdmin() && isValidId(lessonId) && isValidId(participantUid);
       }
 
       match /attendance/{studentUid} {
         allow get: if isVerifiedUser() && isValidId(lessonId) && isValidId(studentUid)
-          && (isAdmin() || (isApprovedTeacher(request.auth.uid) && isLessonTeacher(lessonId, request.auth.uid)) || (isApprovedUser(request.auth.uid) && studentUid == request.auth.uid));
+          && (isManagerOrAdmin() || (isApprovedTeacher(request.auth.uid) && isLessonTeacher(lessonId, request.auth.uid)) || (isApprovedUser(request.auth.uid) && studentUid == request.auth.uid));
         allow list: if isVerifiedUser()
-          && (isAdmin() || (isApprovedTeacher(request.auth.uid) && isLessonTeacher(lessonId, request.auth.uid)) || (isApprovedUser(request.auth.uid) && resource.data.studentId == request.auth.uid));
+          && (isManagerOrAdmin() || (isApprovedTeacher(request.auth.uid) && isLessonTeacher(lessonId, request.auth.uid)) || (isApprovedUser(request.auth.uid) && resource.data.studentId == request.auth.uid));
 
         allow create: if isVerifiedUser() && isValidId(lessonId) && isValidId(studentUid)
           && isValidAttendanceRecord(incoming())
@@ -929,7 +970,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && exists(/databases/$(database)/documents/lessons/$(lessonId))
           && (
-            isAdmin() ||
+            isManagerOrAdmin() ||
             (isApprovedTeacher(request.auth.uid) && isLessonTeacher(lessonId, request.auth.uid) && incoming().recordedByUid == request.auth.uid) ||
             (studentUid == request.auth.uid
               && isLessonMember(lessonId, request.auth.uid)
@@ -944,7 +985,7 @@ service cloud.firestore {
           && incoming().studentId == existing().studentId
           && incoming().updatedAt == request.time
           && (
-            isAdmin() ||
+            isManagerOrAdmin() ||
             (isApprovedTeacher(request.auth.uid)
               && isLessonTeacher(lessonId, request.auth.uid)
               && incoming().recordedByUid == request.auth.uid
@@ -962,7 +1003,7 @@ service cloud.firestore {
               ]))
           );
 
-        allow delete: if isAdmin() && isValidId(lessonId) && isValidId(studentUid);
+        allow delete: if isManagerOrAdmin() && isValidId(lessonId) && isValidId(studentUid);
       }
     }
 
@@ -975,7 +1016,7 @@ service cloud.firestore {
         && incoming().monthKey == monthKey
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isManagerOrAdmin() ||
           (isApprovedTeacher(request.auth.uid)
             && incoming().usedMinutes <= 240
             && incoming().monthlyLimitMinutes == 9500
@@ -988,7 +1029,7 @@ service cloud.firestore {
         && incoming().monthKey == existing().monthKey
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isManagerOrAdmin() ||
           (isApprovedTeacher(request.auth.uid)
             && incoming().usedMinutes >= existing().usedMinutes
             && incoming().usedMinutes <= existing().usedMinutes + 300
@@ -1003,9 +1044,9 @@ service cloud.firestore {
     }
 
     match /payments/{paymentId} {
-      allow get: if isVerifiedUser() && isValidId(paymentId) && (isAdmin() || (isApprovedUser(request.auth.uid) && existing().studentId == request.auth.uid));
-      allow list: if isVerifiedUser() && (isAdmin() || (isApprovedUser(request.auth.uid) && resource.data.studentId == request.auth.uid));
-      allow create: if isAdmin() && isValidId(paymentId)
+      allow get: if isVerifiedUser() && isValidId(paymentId) && (isManagerOrAdmin() || (isApprovedUser(request.auth.uid) && existing().studentId == request.auth.uid));
+      allow list: if isVerifiedUser() && (isManagerOrAdmin() || (isApprovedUser(request.auth.uid) && resource.data.studentId == request.auth.uid));
+      allow create: if isManagerOrAdmin() && isValidId(paymentId)
         && isValidPayment(incoming())
         && exists(/databases/$(database)/documents/enrollments/$(incoming().enrollmentId))
         && incoming().recordedByUid == request.auth.uid
@@ -1014,8 +1055,8 @@ service cloud.firestore {
     }
 
     match /auditLogs/{logId} {
-      allow get, list: if isAdmin();
-      allow create: if isAdmin() && isValidId(logId)
+      allow get, list: if isManagerOrAdmin();
+      allow create: if isManagerOrAdmin() && isValidId(logId)
         && isValidAuditLog(incoming())
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time;
@@ -1023,14 +1064,14 @@ service cloud.firestore {
     }
 
     match /inquiries/{inquiryId} {
-      allow get, list, delete: if isAdmin();
+      allow get, list, delete: if isManagerOrAdmin();
       allow create: if isVerifiedUser() && isValidId(inquiryId)
         && isNotSuspendedUser(request.auth.uid)
         && isValidInquiry(incoming())
         && incoming().senderUid == request.auth.uid
         && incoming().replied == false
         && incoming().createdAt == request.time;
-      allow update: if isAdmin() && isValidId(inquiryId)
+      allow update: if isManagerOrAdmin() && isValidId(inquiryId)
         && isValidInquiry(incoming())
         && incoming().senderUid == existing().senderUid
         && incoming().createdAt == existing().createdAt
@@ -1039,11 +1080,11 @@ service cloud.firestore {
 
     match /notifications/{notificationId} {
       allow get: if isVerifiedUser() && isValidId(notificationId) && (
-        isAdmin() ||
+        isManagerOrAdmin() ||
         existing().recipientUid == request.auth.uid
       );
       allow list: if isVerifiedUser() && (
-        isAdmin() ||
+        isManagerOrAdmin() ||
         resource.data.recipientUid == request.auth.uid
       );
 
@@ -1052,7 +1093,7 @@ service cloud.firestore {
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time
         && (
-          isAdmin() ||
+          isManagerOrAdmin() ||
           (isNotSuspendedUser(request.auth.uid)
             && incoming().recipientRole == 'admin'
             && incoming().recipientUid == 'admins'
@@ -1069,11 +1110,11 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
         && incoming().read == true
         && (
-          (isAdmin() && existing().recipientRole == 'admin') ||
-          (existing().recipientUid == request.auth.uid && existing().recipientRole != 'admin')
+          (isManagerOrAdmin() && existing().recipientRole in ['admin', 'manager']) ||
+          (existing().recipientUid == request.auth.uid && !(existing().recipientRole in ['admin', 'manager']))
         );
 
-      allow delete: if isAdmin() && isValidId(notificationId);
+      allow delete: if isManagerOrAdmin() && isValidId(notificationId);
     }
 
     // Bootstrapped connection check collection (read-only ping)

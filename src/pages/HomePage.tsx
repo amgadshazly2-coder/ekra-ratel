@@ -20,7 +20,7 @@ import {
   LESSON_ETIQUETTE,
 } from '../data/academyData';
 import { useAcademy } from '../context/AcademyContext';
-import { CourseId } from '../types/academy';
+import { CourseId, UserRole } from '../types/academy';
 import {
   AcademyArchEmblem,
   GeometricCornerPattern,
@@ -99,7 +99,6 @@ export const HomePage: React.FC = () => {
     resetPassword,
     logout,
     refreshAuthUser,
-    registerLogoSecretClick,
   } = useAcademy();
 
   const [loginEmail, setLoginEmail] = useState('');
@@ -132,8 +131,8 @@ export const HomePage: React.FC = () => {
     setParallaxOffset({ x: 0, y: 0 });
   };
 
-  const routeAfterLogin = (role: 'student' | 'teacher' | 'admin') => {
-    if (role === 'admin') navigate('admin-dashboard');
+  const routeAfterLogin = (role: UserRole) => {
+    if (role === 'admin' || role === 'manager') navigate('admin-dashboard');
     else if (role === 'teacher') navigate('teacher-dashboard');
     else navigate('student-dashboard');
   };
@@ -194,7 +193,7 @@ export const HomePage: React.FC = () => {
   };
 
   const getActiveDashboard = () => {
-    if (auth?.role === 'admin') return 'admin-dashboard' as const;
+    if (auth?.role === 'admin' || auth?.role === 'manager') return 'admin-dashboard' as const;
     if (auth?.role === 'teacher') return 'teacher-dashboard' as const;
     return 'student-dashboard' as const;
   };
@@ -327,7 +326,11 @@ export const HomePage: React.FC = () => {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-5 items-center my-auto pt-2">
             {/* RIGHT COLUMN IN RTL: Cream Arch-Crested Login Card */}
             <div className="lg:col-span-4 xl:col-span-4 order-2 lg:order-1 flex justify-center lg:justify-start">
-              <div className="relative w-full max-w-[395px] bg-[#FBF6EC]/96 backdrop-blur-md text-[#1B2821] border border-[#DFC99B] rounded-[24px] shadow-[0_24px_64px_rgba(0,0,0,0.5),0_0_32px_rgba(220,178,94,0.16)] px-5 sm:px-7 pt-9 pb-6">
+              <div
+                id="unified-login-card"
+                tabIndex={-1}
+                className="relative w-full max-w-[395px] bg-[#FBF6EC]/96 backdrop-blur-md text-[#1B2821] border border-[#DFC99B] rounded-[24px] shadow-[0_24px_64px_rgba(0,0,0,0.5),0_0_32px_rgba(220,178,94,0.16)] px-5 sm:px-7 pt-9 pb-6 focus:outline-none"
+              >
                 {/* Decorative Inner Subtle Border */}
                 <div
                   className="pointer-events-none absolute inset-1.5 rounded-[19px] border border-[#DFC99B]/45"
@@ -351,10 +354,12 @@ export const HomePage: React.FC = () => {
                       الحساب المفعّل:{' '}
                       <strong className="text-[#0D4A38]">
                         {auth.role === 'admin'
-                          ? 'إدارة الأكاديمية'
-                          : auth.role === 'teacher'
-                            ? 'معلم قرآن كريم'
-                            : 'طالب بالأكاديمية'}
+                          ? 'المدير العام للأكاديمية'
+                          : auth.role === 'manager'
+                            ? 'مدير الأكاديمية'
+                            : auth.role === 'teacher'
+                              ? 'معلم قرآن كريم'
+                              : 'طالب بالأكاديمية'}
                       </strong>
                       {auth.accountStatus === 'pending'
                         ? ' · بانتظار موافقة الإدارة'
@@ -534,8 +539,7 @@ export const HomePage: React.FC = () => {
             <div className="lg:col-span-8 xl:col-span-8 order-1 lg:order-2 flex flex-col items-center justify-center text-center lg:pl-20 xl:pl-44 space-y-4">
               <div className="space-y-2.5 animate-fade-up">
                 <h1
-                  onClick={registerLogoSecretClick}
-                  className="font-display text-[clamp(3.3rem,6.5vw,5.6rem)] font-bold leading-[1.06] gold-gradient-text touch-manipulation select-none"
+                  className="font-display text-[clamp(3.3rem,6.5vw,5.6rem)] font-bold leading-[1.06] gold-gradient-text select-none"
                   style={{
                     filter: 'drop-shadow(0 8px 26px rgba(0, 0, 0, 0.65))',
                   }}

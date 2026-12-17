@@ -227,7 +227,7 @@ export const AdminDashboard: React.FC = () => {
   };
 
   return (
-    <ProtectedRouteGate allowedRoles={['admin']}>
+    <ProtectedRouteGate allowedRoles={['admin', 'manager']}>
       <div className="py-8 sm:py-12">
         <div className="max-w-[1280px] mx-auto px-5 sm:px-8 space-y-8">
           <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-6 border-b border-[#E2D9C5]">

@@ -3,17 +3,14 @@ import { useAcademy } from '../context/AcademyContext';
 import { RubElHizbIcon } from './GeometricOrnament';
 
 export const Footer: React.FC = () => {
-  const { navigate, auth, registerLogoSecretClick } = useAcademy();
+  const { navigate, focusHomepageLogin, auth } = useAcademy();
 
   return (
     <footer className="bg-[#0D4A38] text-[#FAF7F0] border-t border-[#083628]">
       <div className="max-w-[1280px] mx-auto px-5 sm:px-8 py-14">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-10 pb-12 border-b border-[#FAF7F0]/15">
           <div className="md:col-span-4 space-y-4">
-            <div
-              onClick={registerLogoSecretClick}
-              className="inline-flex items-center gap-3 touch-manipulation select-none"
-            >
+            <div className="inline-flex items-center gap-3 select-none">
               <RubElHizbIcon className="w-6 h-6 text-[#D4B475]" />
               <span className="font-display text-2xl font-bold text-[#FAF7F0]">اقرأ ورتّل</span>
             </div>
@@ -60,8 +57,8 @@ export const Footer: React.FC = () => {
             <h3 className="font-sans text-sm font-semibold text-[#D4B475]">البوابات ولوحات المتابعة</h3>
             <ul className="space-y-2.5 text-sm text-[#FAF7F0]/85">
               <li>
-                <button type="button" onClick={() => navigate('auth')} className="hover:text-[#D4B475] cursor-pointer">
-                  تسجيل الدخول الموحد
+                <button type="button" onClick={focusHomepageLogin} className="hover:text-[#D4B475] cursor-pointer">
+                  نموذج الدخول بالصفحة الرئيسية
                 </button>
               </li>
               <li>
@@ -79,7 +76,7 @@ export const Footer: React.FC = () => {
                   لوحة المعلم
                 </button>
               </li>
-              {auth?.role === 'admin' && (
+              {(auth?.role === 'admin' || auth?.role === 'manager') && (
                 <li>
                   <button type="button" onClick={() => navigate('admin-dashboard')} className="hover:text-[#D4B475] cursor-pointer">
                     لوحة الإدارة والتنسيق

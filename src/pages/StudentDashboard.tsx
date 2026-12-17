@@ -116,7 +116,7 @@ export const StudentDashboard: React.FC = () => {
   ];
 
   const getLessonJoinAccess = (courseId: CourseId): { allowed: boolean; reason: string } => {
-    if (auth?.role === 'admin') return { allowed: true, reason: '' };
+    if (auth?.role === 'admin' || auth?.role === 'manager') return { allowed: true, reason: '' };
     if (auth?.accountStatus !== 'approved') {
       return { allowed: false, reason: 'بانتظار اعتماد الحساب من الإدارة' };
     }
@@ -160,7 +160,7 @@ export const StudentDashboard: React.FC = () => {
   };
 
   return (
-    <ProtectedRouteGate allowedRoles={['student', 'admin']}>
+    <ProtectedRouteGate allowedRoles={['student', 'manager', 'admin']}>
       <div className="py-8 sm:py-12">
         <div className="max-w-[1280px] mx-auto px-5 sm:px-8">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -520,6 +520,7 @@ export const StudentDashboard: React.FC = () => {
                     const grant = courseAccessGrants.find((g) => g.courseId === c.id);
                     const hasAccess =
                       auth?.role === 'admin' ||
+                      auth?.role === 'manager' ||
                       (auth?.accountStatus === 'approved' && isCourseAccessCurrentlyValid(grant));
                     const mats = courseMaterials[c.id] ?? [];
 

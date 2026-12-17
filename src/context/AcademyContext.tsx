@@ -53,7 +53,11 @@ import {
   CourseId,
   CourseMaterialKind,
   CourseRestrictedMaterial,
+  CreateInvitationPayload,
+  CreateInvitationResponse,
   CreateManagedAccountPayload,
+  CreateManagedAccountResult,
+  InvitationRecord,
   LessonSession,
   LessonType,
   ManagedAccountRecord,
@@ -73,12 +77,20 @@ import {
   UserPrivateInfoRecord,
   UserProfileRecord,
   UserRole,
+  VerifiedInvitationInfo,
 } from '../types/academy';
+
+export function isStaffRole(role?: UserRole | null): boolean {
+  return role === 'admin' || role === 'manager';
+}
 
 interface AcademyContextValue {
   route: PageRoute;
   selectedCourseId: CourseId;
+  pendingInviteToken: string | null;
+  clearPendingInviteToken: () => void;
   navigate: (route: PageRoute, courseId?: CourseId) => void;
+  focusHomepageLogin: () => void;
   authReady: boolean;
   firebaseUser: User | null;
   auth: AuthSession | null;
@@ -106,13 +118,10 @@ interface AcademyContextValue {
   adminAccountModalOpen: boolean;
   secretAdminVerified: boolean;
   openAdminAccountModal: () => void;
-  openSecretAdminModal: () => void;
   closeAdminAccountModal: () => void;
-  registerLogoSecretClick: () => void;
-  loginToSecretAdminPortal: (usernameOrEmail: string, password: string) => Promise<void>;
   verifySecretAdminSession: () => Promise<boolean>;
   fetchManagedAccounts: () => Promise<ManagedAccountRecord[]>;
-  createManagedAccount: (payload: CreateManagedAccountPayload) => Promise<ManagedAccountRecord>;
+  createManagedAccount: (payload: CreateManagedAccountPayload) => Promise<CreateManagedAccountResult>;
   updateManagedAccount: (
     uid: string,
     payload: UpdateManagedAccountPayload
@@ -122,7 +131,17 @@ interface AcademyContextValue {
     newPassword: string,
     confirmPassword: string
   ) => Promise<void>;
+  generateManagedAccountSetupLink: (uid: string) => Promise<string>;
   deleteManagedAccount: (uid: string) => Promise<void>;
+  fetchInvitations: () => Promise<InvitationRecord[]>;
+  createInvitation: (payload: CreateInvitationPayload) => Promise<CreateInvitationResponse>;
+  revokeInvitation: (inviteId: string) => Promise<void>;
+  verifyInvitationToken: (token: string) => Promise<VerifiedInvitationInfo>;
+  acceptInvitation: (payload: {
+    token: string;
+    fullName?: string;
+    phone?: string;
+  }) => Promise<{ role: 'teacher' | 'manager'; canManageManagers: boolean; name: string }>;
   coursesCatalog: Course[];
   enrollments: StudentEnrollment[];
   courseAccessGrants: CourseAccessGrant[];
@@ -379,49 +398,61 @@ const VALID_ROUTES: PageRoute[] = [
   'contact',
 ];
 
-export const SECRET_LOGO_REQUIRED_CLICKS = 10;
-export const SECRET_LOGO_WINDOW_MS = 5000;
-
-export function advanceLogoSecretTapTracker(
-  timestamps: number[],
-  nowMs: number
-): { triggered: boolean; nextTimestamps: number[] } {
-  const recent = timestamps.filter((t) => nowMs - t <= SECRET_LOGO_WINDOW_MS);
-  recent.push(nowMs);
-  if (recent.length >= SECRET_LOGO_REQUIRED_CLICKS) {
-    return { triggered: true, nextTimestamps: [] };
-  }
-  return { triggered: false, nextTimestamps: recent };
-}
-
-function parseLocationState(): { route: PageRoute; courseId: CourseId; openSecretAdmin: boolean } {
+function parseLocationState(): {
+  route: PageRoute;
+  courseId: CourseId;
+  inviteToken: string | null;
+  focusLogin: boolean;
+} {
   if (typeof window === 'undefined') {
-    return { route: 'home', courseId: 'noor-albayan', openSecretAdmin: false };
+    return { route: 'home', courseId: 'noor-albayan', inviteToken: null, focusLogin: false };
   }
+  const searchParams = new URLSearchParams(window.location.search);
+  const queryInvite = searchParams.get('invite')?.trim();
+  if (queryInvite) {
+    return { route: 'register', courseId: 'noor-albayan', inviteToken: queryInvite, focusLogin: false };
+  }
+
   const pathname = window.location.pathname.replace(/\/+$/, '');
   if (pathname === '/secure-admin') {
-    return { route: 'home', courseId: 'noor-albayan', openSecretAdmin: true };
+    return { route: 'home', courseId: 'noor-albayan', inviteToken: null, focusLogin: true };
   }
   if (pathname === '/admin') {
-    return { route: 'admin-dashboard', courseId: 'noor-albayan', openSecretAdmin: false };
+    return { route: 'admin-dashboard', courseId: 'noor-albayan', inviteToken: null, focusLogin: false };
   }
 
   const raw = window.location.hash.replace(/^#/, '');
-  if (!raw) return { route: 'home', courseId: 'noor-albayan', openSecretAdmin: false };
-  if (raw === 'secure-admin') return { route: 'home', courseId: 'noor-albayan', openSecretAdmin: true };
-  if (raw === 'admin') return { route: 'admin-dashboard', courseId: 'noor-albayan', openSecretAdmin: false };
-  if (raw === 'student-auth') return { route: 'register', courseId: 'noor-albayan', openSecretAdmin: false };
-  if (raw === 'teacher-auth' || raw === 'login') return { route: 'auth', courseId: 'noor-albayan', openSecretAdmin: false };
+  if (!raw) return { route: 'home', courseId: 'noor-albayan', inviteToken: null, focusLogin: false };
+  if (raw.startsWith('invite=')) {
+    const token = decodeURIComponent(raw.slice('invite='.length)).trim();
+    if (token) {
+      return { route: 'register', courseId: 'noor-albayan', inviteToken: token, focusLogin: false };
+    }
+  }
+  if (
+    raw === 'secure-admin' ||
+    raw === 'auth' ||
+    raw === 'login' ||
+    raw === 'teacher-auth'
+  ) {
+    return { route: 'home', courseId: 'noor-albayan', inviteToken: null, focusLogin: true };
+  }
+  if (raw === 'admin') {
+    return { route: 'admin-dashboard', courseId: 'noor-albayan', inviteToken: null, focusLogin: false };
+  }
+  if (raw === 'student-auth') {
+    return { route: 'register', courseId: 'noor-albayan', inviteToken: null, focusLogin: false };
+  }
   if (raw.startsWith('course/')) {
     const cid = raw.replace('course/', '') as CourseId;
     if (cid === 'noor-albayan' || cid === 'tuhfat-alatfal' || cid === 'tajweed-correction') {
-      return { route: 'course-detail', courseId: cid, openSecretAdmin: false };
+      return { route: 'course-detail', courseId: cid, inviteToken: null, focusLogin: false };
     }
   }
   if (VALID_ROUTES.includes(raw as PageRoute)) {
-    return { route: raw as PageRoute, courseId: 'noor-albayan', openSecretAdmin: false };
+    return { route: raw as PageRoute, courseId: 'noor-albayan', inviteToken: null, focusLogin: false };
   }
-  return { route: 'home', courseId: 'noor-albayan', openSecretAdmin: false };
+  return { route: 'home', courseId: 'noor-albayan', inviteToken: null, focusLogin: false };
 }
 
 function formatTs(val: unknown): string {
@@ -458,13 +489,12 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const initialLocation = parseLocationState();
   const [route, setRoute] = useState<PageRoute>(initialLocation.route);
   const [selectedCourseId, setSelectedCourseId] = useState<CourseId>(initialLocation.courseId);
+  const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(initialLocation.inviteToken);
   const [enrollmentDrawerCourseId, setEnrollmentDrawerCourseId] = useState<CourseId | null>(null);
   const openEnrollmentDrawer = (courseId: CourseId) => setEnrollmentDrawerCourseId(courseId);
   const closeEnrollmentDrawer = () => setEnrollmentDrawerCourseId(null);
-  const [adminAccountModalOpen, setAdminAccountModalOpen] = useState(initialLocation.openSecretAdmin);
+  const [adminAccountModalOpen, setAdminAccountModalOpen] = useState(false);
   const [secretAdminVerified, setSecretAdminVerified] = useState(false);
-  const logoClickTimestampsRef = useRef<number[]>([]);
-  const logoResetTimerRef = useRef<number | null>(null);
 
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -529,6 +559,39 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return [];
   });
 
+  const focusHomepageLogin = useCallback(() => {
+    setRoute('home');
+    if (typeof window !== 'undefined') {
+      if (window.location.hash !== '#home') {
+        window.location.hash = '#home';
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      window.setTimeout(() => {
+        const card = document.getElementById('unified-login-card');
+        if (card) {
+          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const input = card.querySelector<HTMLInputElement>('input');
+          if (input) input.focus();
+          else card.focus();
+        }
+      }, 120);
+    }
+  }, []);
+
+  const clearPendingInviteToken = useCallback(() => {
+    setPendingInviteToken(null);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('invite')) {
+        url.searchParams.delete('invite');
+        window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+      }
+      if (window.location.hash.startsWith('#invite=')) {
+        window.location.hash = '#home';
+      }
+    }
+  }, []);
+
   useEffect(() => {
     const syncLocation = () => {
       const parsed = parseLocationState();
@@ -536,20 +599,21 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (parsed.route === 'course-detail') {
         setSelectedCourseId(parsed.courseId);
       }
-      if (parsed.openSecretAdmin) {
-        setAdminAccountModalOpen(true);
+      setPendingInviteToken(parsed.inviteToken);
+      if (parsed.focusLogin) {
+        focusHomepageLogin();
       }
     };
+    if (initialLocation.focusLogin) {
+      focusHomepageLogin();
+    }
     window.addEventListener('hashchange', syncLocation);
     window.addEventListener('popstate', syncLocation);
     return () => {
       window.removeEventListener('hashchange', syncLocation);
       window.removeEventListener('popstate', syncLocation);
-      if (logoResetTimerRef.current) {
-        window.clearTimeout(logoResetTimerRef.current);
-      }
     };
-  }, []);
+  }, [focusHomepageLogin, initialLocation.focusLogin]);
 
   // Load public courses catalog overrides once (quota-efficient getDocs)
   useEffect(() => {
@@ -633,11 +697,23 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     forceTokenRefresh = false
   ): Promise<AuthSession> => {
     let claimRole: UserRole | null = null;
+    let claimCanManageManagers = false;
     try {
       const tokenResult = await user.getIdTokenResult(forceTokenRefresh);
       if (user.emailVerified) {
-        if (tokenResult.claims?.admin === true || tokenResult.claims?.role === 'admin') {
+        if (
+          tokenResult.claims?.superAdmin === true ||
+          tokenResult.claims?.admin === true ||
+          tokenResult.claims?.role === 'admin'
+        ) {
           claimRole = 'admin';
+          claimCanManageManagers = true;
+        } else if (
+          tokenResult.claims?.role === 'manager' ||
+          tokenResult.claims?.manager === true
+        ) {
+          claimRole = 'manager';
+          claimCanManageManagers = tokenResult.claims?.canManageManagers === true;
         } else if (tokenResult.claims?.role === 'teacher' || tokenResult.claims?.teacher === true) {
           claimRole = 'teacher';
         } else if (tokenResult.claims?.role === 'student') {
@@ -651,14 +727,23 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (claimRole !== 'admin' && user.emailVerified) {
       try {
         const adminSnap = await getDoc(doc(db, 'admins', user.uid));
-        if (adminSnap.exists()) claimRole = 'admin';
+        if (adminSnap.exists()) {
+          claimRole = 'admin';
+          claimCanManageManagers = true;
+        }
       } catch {
-        // not an admin
+        // not a Super Admin
       }
     }
 
     const pendingReg = readPendingRegistration(user.uid);
-    if (user.emailVerified && claimRole !== 'admin' && claimRole !== 'teacher' && pendingReg) {
+    if (
+      user.emailVerified &&
+      claimRole !== 'admin' &&
+      claimRole !== 'manager' &&
+      claimRole !== 'teacher' &&
+      pendingReg
+    ) {
       try {
         await ensureUserProfileDocs(
           user,
@@ -683,6 +768,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
           displayName: d.displayName,
           role: d.role,
           accountStatus: d.accountStatus,
+          canManageManagers: Boolean(d.canManageManagers === true),
           createdAt: formatTs(d.createdAt),
           updatedAt: formatTs(d.updatedAt),
         };
@@ -715,7 +801,15 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setUserPrivateInfo(null);
     }
 
-    const resolvedRole: UserRole = claimRole ?? profile?.role ?? 'student';
+    const safeProfileRole: UserRole | undefined =
+      profile?.role === 'admin' ? undefined : profile?.role;
+    const resolvedRole: UserRole = claimRole ?? safeProfileRole ?? 'student';
+    const isSuperAdmin = resolvedRole === 'admin';
+    const canManageManagers =
+      isSuperAdmin ||
+      (resolvedRole === 'manager' &&
+        (claimCanManageManagers || Boolean(profile?.canManageManagers)));
+
     const session: AuthSession = {
       uid: user.uid,
       role: resolvedRole,
@@ -728,6 +822,8 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         'مستخدم',
       email: user.email || '',
       emailVerified: user.emailVerified,
+      isSuperAdmin,
+      canManageManagers,
       accountStatus:
         resolvedRole === 'admin'
           ? profile?.accountStatus === 'suspended'
@@ -827,7 +923,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const role = authSession.role;
     const unsubs: (() => void)[] = [];
 
-    // Keep caller's own user profile in sync so admin approval/suspension takes effect immediately
+    // Keep caller's own user profile in sync so approval/suspension/delegation takes effect immediately
     if (role !== 'admin') {
       unsubs.push(
         onSnapshot(
@@ -837,9 +933,11 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
               const d = snap.data();
               const nextProfile: UserProfileRecord = {
                 uid: d.uid,
+                username: typeof d.username === 'string' ? d.username : undefined,
                 displayName: d.displayName,
                 role: d.role,
                 accountStatus: d.accountStatus,
+                canManageManagers: Boolean(d.canManageManagers === true),
                 createdAt: formatTs(d.createdAt),
                 updatedAt: formatTs(d.updatedAt),
               };
@@ -848,9 +946,10 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 prev
                   ? {
                       ...prev,
-                      role: nextProfile.role,
+                      role: nextProfile.role === 'admin' ? prev.role : nextProfile.role,
                       name: nextProfile.displayName || prev.name,
                       accountStatus: nextProfile.accountStatus,
+                      canManageManagers: Boolean(nextProfile.canManageManagers),
                     }
                   : prev
               );
@@ -863,7 +962,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
     }
 
-    if (role === 'admin') {
+    if (isStaffRole(role)) {
       unsubs.push(
         onSnapshot(
           query(collection(db, 'enrollments'), limit(100)),
@@ -1271,9 +1370,9 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     }
 
-    // Scoped notifications (admins read recipientRole == 'admin'; students/teachers read recipientUid == uid)
+    // Scoped notifications (managers & admins read recipientRole == 'admin'; students/teachers read recipientUid == uid)
     const notifQuery =
-      role === 'admin'
+      isStaffRole(role)
         ? query(collection(db, 'notifications'), where('recipientRole', '==', 'admin'), limit(50))
         : query(collection(db, 'notifications'), where('recipientUid', '==', uid), limit(30));
 
@@ -1462,7 +1561,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const courseIds: CourseId[] = ['noor-albayan', 'tuhfat-alatfal', 'tajweed-correction'];
     const entitledCourses = courseIds.filter((courseId) => {
-      if (authSession.role === 'admin') return true;
+      if (isStaffRole(authSession.role)) return true;
       if (authSession.accountStatus !== 'approved') return false;
       if (authSession.role === 'teacher') {
         return (
@@ -1544,6 +1643,10 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   ]);
 
   const navigate = (nextRoute: PageRoute, courseId?: CourseId) => {
+    if (nextRoute === 'auth') {
+      focusHomepageLogin();
+      return;
+    }
     if (courseId) setSelectedCourseId(courseId);
     setRoute(nextRoute);
     const targetHash =
@@ -1562,14 +1665,22 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   ) => {
     if (!user.emailVerified) return;
 
-    // Never overwrite or downgrade an administrator profile
+    // Never overwrite or downgrade an administrator or manager profile
     try {
       const tokenRes = await user.getIdTokenResult();
-      if (tokenRes.claims?.admin === true || tokenRes.claims?.role === 'admin') return;
+      if (
+        tokenRes.claims?.superAdmin === true ||
+        tokenRes.claims?.admin === true ||
+        tokenRes.claims?.role === 'admin' ||
+        tokenRes.claims?.manager === true ||
+        tokenRes.claims?.role === 'manager'
+      ) {
+        return;
+      }
       const adminSnap = await getDoc(doc(db, 'admins', user.uid));
       if (adminSnap.exists()) return;
     } catch {
-      // proceed if not admin
+      // proceed if not staff
     }
 
     const userRef = doc(db, 'users', user.uid);
@@ -1608,8 +1719,11 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const user = cred.user;
       const tokenResult = await user.getIdTokenResult(true);
       const hasExistingRoleClaim =
+        tokenResult.claims?.superAdmin === true ||
         tokenResult.claims?.admin === true ||
         tokenResult.claims?.role === 'admin' ||
+        tokenResult.claims?.role === 'manager' ||
+        tokenResult.claims?.manager === true ||
         tokenResult.claims?.role === 'teacher' ||
         tokenResult.claims?.teacher === true;
       if (!hasExistingRoleClaim) {
@@ -1771,8 +1885,8 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (
         firebaseUser &&
         firebaseUser.emailVerified &&
-        authSession?.role === 'admin' &&
-        authSession.accountStatus === 'approved'
+        isStaffRole(authSession?.role) &&
+        authSession?.accountStatus === 'approved'
       ) {
         const token = await firebaseUser.getIdToken();
         headers.Authorization = `Bearer ${token}`;
@@ -1801,15 +1915,11 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (
       firebaseUser &&
       firebaseUser.emailVerified &&
-      authSession?.role === 'admin' &&
-      authSession.accountStatus === 'approved'
+      isStaffRole(authSession?.role) &&
+      authSession?.accountStatus === 'approved'
     ) {
       setAdminAccountModalOpen(true);
     }
-  };
-
-  const openSecretAdminModal = () => {
-    setAdminAccountModalOpen(true);
   };
 
   const closeAdminAccountModal = () => {
@@ -1824,56 +1934,12 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  const registerLogoSecretClick = () => {
-    if (logoResetTimerRef.current) {
-      window.clearTimeout(logoResetTimerRef.current);
-      logoResetTimerRef.current = null;
-    }
-    const res = advanceLogoSecretTapTracker(logoClickTimestampsRef.current, Date.now());
-    logoClickTimestampsRef.current = res.nextTimestamps;
-    if (res.triggered) {
-      openSecretAdminModal();
-      return;
-    }
-    logoResetTimerRef.current = window.setTimeout(() => {
-      logoClickTimestampsRef.current = [];
-      logoResetTimerRef.current = null;
-    }, SECRET_LOGO_WINDOW_MS);
-  };
-
-  const loginToSecretAdminPortal = async (usernameOrEmail: string, password: string) => {
-    const cleaned = usernameOrEmail.trim();
-    if (!cleaned || !password) {
-      throw new Error('يرجى إدخال اسم المستخدم وكلمة المرور.');
-    }
-    const resp = await fetch('/api/secure-admin/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ username: cleaned, password }),
-    });
-    const data = (await resp.json().catch(() => ({}))) as {
-      ok?: boolean;
-      resolvedEmail?: string;
-      message?: string;
-    };
-    if (!resp.ok || !data.resolvedEmail) {
-      throw new Error(data.message || 'تعذر التحقق من حساب الإدارة.');
-    }
-    const cred = await signInWithEmailAndPassword(auth, data.resolvedEmail, password);
-    const session = await resolveUserSession(cred.user, true);
-    if (session.role !== 'admin' || session.accountStatus === 'suspended') {
-      throw new Error('هذا المدخل مقتصر على حسابات الإدارة المصرح لها فقط.');
-    }
-    setSecretAdminVerified(true);
-  };
-
   const getVerifiedAdminToken = async (): Promise<string> => {
     if (
       !firebaseUser ||
       !firebaseUser.emailVerified ||
-      authSession?.role !== 'admin' ||
-      authSession.accountStatus !== 'approved'
+      !isStaffRole(authSession?.role) ||
+      authSession?.accountStatus !== 'approved'
     ) {
       throw new Error('صلاحية الإدارة الموثقة مطلوبة لتنفيذ هذا الإجراء.');
     }
@@ -1898,7 +1964,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const createManagedAccount = async (
     payload: CreateManagedAccountPayload
-  ): Promise<ManagedAccountRecord> => {
+  ): Promise<CreateManagedAccountResult> => {
     const idToken = await getVerifiedAdminToken();
     const res = await fetch('/api/admin/accounts', {
       method: 'POST',
@@ -1911,12 +1977,16 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
     const data = (await res.json().catch(() => ({}))) as {
       account?: ManagedAccountRecord;
+      passwordSetupLink?: string;
       message?: string;
     };
     if (!res.ok || !data.account) {
       throw new Error(data.message || 'تعذر إنشاء الحساب الرسمي.');
     }
-    return data.account;
+    return {
+      account: data.account,
+      passwordSetupLink: data.passwordSetupLink,
+    };
   };
 
   const updateManagedAccount = async (
@@ -1964,6 +2034,25 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
+  const generateManagedAccountSetupLink = async (uid: string): Promise<string> => {
+    const idToken = await getVerifiedAdminToken();
+    const res = await fetch(`/api/admin/accounts/${encodeURIComponent(uid)}/setup-link`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      passwordSetupLink?: string;
+      message?: string;
+    };
+    if (!res.ok || !data.passwordSetupLink) {
+      throw new Error(data.message || 'تعذر إنشاء رابط إعداد كلمة المرور.');
+    }
+    return data.passwordSetupLink;
+  };
+
   const deleteManagedAccount = async (uid: string): Promise<void> => {
     const idToken = await getVerifiedAdminToken();
     const res = await fetch(`/api/admin/accounts/${encodeURIComponent(uid)}`, {
@@ -1977,6 +2066,121 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!res.ok) {
       throw new Error(data.message || 'تعذر حذف الحساب.');
     }
+  };
+
+  const fetchInvitations = async (): Promise<InvitationRecord[]> => {
+    const idToken = await getVerifiedAdminToken();
+    const res = await fetch('/api/admin/invitations', {
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      invitations?: InvitationRecord[];
+      message?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.message || 'تعذر تحميل الدعوات.');
+    }
+    return data.invitations ?? [];
+  };
+
+  const createInvitation = async (
+    payload: CreateInvitationPayload
+  ): Promise<CreateInvitationResponse> => {
+    const idToken = await getVerifiedAdminToken();
+    const res = await fetch('/api/admin/invitations', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      invitation?: InvitationRecord;
+      activationUrl?: string;
+      message?: string;
+    };
+    if (!res.ok || !data.invitation || !data.activationUrl) {
+      throw new Error(data.message || 'تعذر إنشاء الدعوة.');
+    }
+    return {
+      invitation: data.invitation,
+      activationUrl: data.activationUrl,
+    };
+  };
+
+  const revokeInvitation = async (inviteId: string): Promise<void> => {
+    const idToken = await getVerifiedAdminToken();
+    const res = await fetch(`/api/admin/invitations/${encodeURIComponent(inviteId)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    const data = (await res.json().catch(() => ({}))) as { message?: string };
+    if (!res.ok) {
+      throw new Error(data.message || 'تعذر إلغاء الدعوة.');
+    }
+  };
+
+  const verifyInvitationToken = async (token: string): Promise<VerifiedInvitationInfo> => {
+    const res = await fetch(`/api/invitations/verify?token=${encodeURIComponent(token.trim())}`);
+    const data = (await res.json().catch(() => ({}))) as {
+      valid?: boolean;
+      email?: string;
+      fullName?: string;
+      role?: 'teacher' | 'manager';
+      expiresAt?: string;
+      message?: string;
+    };
+    if (!res.ok || !data.valid || !data.email || !data.role) {
+      throw new Error(data.message || 'رابط الدعوة غير صالح أو منتهي الصلاحية.');
+    }
+    return {
+      valid: true,
+      email: data.email,
+      fullName: data.fullName || '',
+      role: data.role,
+      expiresAt: data.expiresAt || '',
+    };
+  };
+
+  const acceptInvitation = async (payload: {
+    token: string;
+    fullName?: string;
+    phone?: string;
+  }): Promise<{ role: 'teacher' | 'manager'; canManageManagers: boolean; name: string }> => {
+    if (!auth.currentUser) {
+      throw new Error('يجب تسجيل الدخول أو إنشاء حساب بالبريد المدعو أولاً.');
+    }
+    const idToken = await auth.currentUser.getIdToken(true);
+    const res = await fetch('/api/invitations/accept', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      role?: 'teacher' | 'manager';
+      canManageManagers?: boolean;
+      name?: string;
+      message?: string;
+    };
+    if (!res.ok || !data.ok || !data.role) {
+      throw new Error(data.message || 'تعذر تفعيل الدعوة.');
+    }
+    await auth.currentUser.getIdToken(true);
+    await resolveUserSession(auth.currentUser, true);
+    clearPendingInviteToken();
+    return {
+      role: data.role,
+      canManageManagers: Boolean(data.canManageManagers),
+      name: data.name || auth.currentUser.displayName || 'مستخدم',
+    };
   };
 
   const markNotificationRead = async (notificationId: string) => {
@@ -2019,7 +2223,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (authSession?.role === 'teacher') {
       throw new Error('هذا الحساب مسجل كمعلم؛ يرجى استخدام حساب طالب للتسجيل في الدورات.');
     }
-    if (authSession?.role !== 'admin') {
+    if (!isStaffRole(authSession?.role)) {
       await ensureUserProfileDocs(firebaseUser, 'student', payload.studentName, {
         phone: payload.studentPhone,
         ageGroup: payload.ageGroup,
@@ -2135,7 +2339,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       expiresAtDate?: string;
     }
   ) => {
-    if (!firebaseUser || authSession?.role !== 'admin') {
+    if (!firebaseUser || !isStaffRole(authSession?.role)) {
       throw new Error('عملية مخصصة للإدارة فقط.');
     }
     const enr = enrollments.find((e) => e.id === enrollmentId);
@@ -2253,7 +2457,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     paymentMethod?: ManualPaymentMethod;
     referenceNote?: string;
   }) => {
-    if (!firebaseUser || authSession?.role !== 'admin') {
+    if (!firebaseUser || !isStaffRole(authSession?.role)) {
       throw new Error('عملية مخصصة للإدارة فقط.');
     }
     const enr = enrollments.find((e) => e.id === payload.enrollmentId);
@@ -2360,7 +2564,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     newStatus: 'suspended' | 'expired' = 'suspended',
     reason = 'تم إيقاف الاشتراك من الإدارة'
   ) => {
-    if (!firebaseUser || authSession?.role !== 'admin') {
+    if (!firebaseUser || !isStaffRole(authSession?.role)) {
       throw new Error('عملية مخصصة للإدارة فقط.');
     }
     const enr = enrollments.find((e) => e.id === enrollmentId);
@@ -2398,7 +2602,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const rejectEnrollment = async (enrollmentId: string, reason = 'تم رفض الطلب لعدم ملاءمة الموعد') => {
-    if (!firebaseUser || authSession?.role !== 'admin') throw new Error('عملية مخصصة للإدارة فقط.');
+    if (!firebaseUser || !isStaffRole(authSession?.role)) throw new Error('عملية مخصصة للإدارة فقط.');
     const enr = enrollments.find((e) => e.id === enrollmentId);
     try {
       const batch = writeBatch(db);
@@ -2477,7 +2681,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      if (authSession?.role === 'admin') {
+      if (isStaffRole(authSession?.role)) {
         writeAuditEntryToBatch(
           batch,
           'SCHEDULE_LESSON',
@@ -2497,7 +2701,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     status: TeacherApplicationStatus,
     interviewDate?: string
   ) => {
-    if (!firebaseUser || authSession?.role !== 'admin') throw new Error('عملية مخصصة للإدارة فقط.');
+    if (!firebaseUser || !isStaffRole(authSession?.role)) throw new Error('عملية مخصصة للإدارة فقط.');
     const t = teachers.find((item) => item.id === teacherId);
     try {
       const batch = writeBatch(db);
@@ -2557,7 +2761,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const updateUserAccountStatus = async (uid: string, accountStatus: AccountStatus) => {
-    if (!firebaseUser || authSession?.role !== 'admin') throw new Error('عملية مخصصة للإدارة فقط.');
+    if (!firebaseUser || !isStaffRole(authSession?.role)) throw new Error('عملية مخصصة للإدارة فقط.');
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', uid), {
@@ -2586,7 +2790,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     expiresAtDate?: string | null;
     totalLessons?: number;
   }) => {
-    if (!firebaseUser || authSession?.role !== 'admin') throw new Error('عملية مخصصة للإدارة فقط.');
+    if (!firebaseUser || !isStaffRole(authSession?.role)) throw new Error('عملية مخصصة للإدارة فقط.');
     const enr = enrollments.find((e) => e.id === payload.enrollmentId);
     if (!enr) throw new Error('الالتحاق غير موجود.');
     const paymentId = `pay_${Date.now()}`;
@@ -2678,7 +2882,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const syncDefaultCoursesToFirestore = async () => {
-    if (!firebaseUser || authSession?.role !== 'admin') throw new Error('عملية مخصصة للإدارة فقط.');
+    if (!firebaseUser || !isStaffRole(authSession?.role)) throw new Error('عملية مخصصة للإدارة فقط.');
     try {
       const batch = writeBatch(db);
       COURSES.forEach((c) => {
@@ -2707,7 +2911,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const toggleCourseActive = async (courseId: CourseId, active: boolean) => {
-    if (!firebaseUser || authSession?.role !== 'admin') throw new Error('عملية مخصصة للإدارة فقط.');
+    if (!firebaseUser || !isStaffRole(authSession?.role)) throw new Error('عملية مخصصة للإدارة فقط.');
     const course = coursesCatalog.find((c) => c.id === courseId);
     if (!course) return;
     try {
@@ -2864,9 +3068,11 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   ) => {
     if (!firebaseUser || !authSession) return;
     const participantRef = doc(db, 'lessons', lessonId, 'participants', firebaseUser.uid);
-    const role: 'student' | 'teacher' | 'admin' =
+    const role: 'student' | 'teacher' | 'manager' | 'admin' =
       authSession.role === 'teacher'
         ? 'teacher'
+        : authSession.role === 'manager'
+        ? 'manager'
         : authSession.role === 'admin'
         ? 'admin'
         : 'student';
@@ -3111,7 +3317,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     alertThresholdPercent: number;
     hardStopEnabled: boolean;
   }) => {
-    if (!firebaseUser || authSession?.role !== 'admin') {
+    if (!firebaseUser || !isStaffRole(authSession?.role)) {
       throw new Error('عملية مخصصة للإدارة فقط.');
     }
     const monthKey = new Date().toISOString().slice(0, 7);
@@ -3178,7 +3384,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const markInquiryReplied = async (inquiryId: string) => {
-    if (!firebaseUser || authSession?.role !== 'admin') throw new Error('عملية مخصصة للإدارة فقط.');
+    if (!firebaseUser || !isStaffRole(authSession?.role)) throw new Error('عملية مخصصة للإدارة فقط.');
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'inquiries', inquiryId), { replied: true });
@@ -3211,7 +3417,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (firebaseUser && firebaseUser.emailVerified) {
       try {
-        if (authSession?.role !== 'admin') {
+        if (!isStaffRole(authSession?.role)) {
           await ensureUserProfileDocs(
             firebaseUser,
             authSession?.role === 'teacher' ? 'teacher' : 'student',
@@ -3250,7 +3456,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setQuranState(next);
     if (firebaseUser && firebaseUser.emailVerified) {
       try {
-        if (authSession?.role !== 'admin') {
+        if (!isStaffRole(authSession?.role)) {
           await ensureUserProfileDocs(
             firebaseUser,
             authSession?.role === 'teacher' ? 'teacher' : 'student',
@@ -3403,7 +3609,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (firebaseUser && firebaseUser.emailVerified) {
       try {
-        if (authSession?.role !== 'admin') {
+        if (!isStaffRole(authSession?.role)) {
           await ensureUserProfileDocs(
             firebaseUser,
             authSession?.role === 'teacher' ? 'teacher' : 'student',
@@ -3484,7 +3690,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     if (firebaseUser && firebaseUser.emailVerified) {
       try {
-        if (authSession?.role !== 'admin') {
+        if (!isStaffRole(authSession?.role)) {
           await ensureUserProfileDocs(
             firebaseUser,
             authSession?.role === 'teacher' ? 'teacher' : 'student',
@@ -3538,7 +3744,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     resourceUrl?: string;
     sortOrder?: number;
   }) => {
-    if (!firebaseUser || (authSession?.role !== 'admin' && authSession?.role !== 'teacher')) {
+    if (!firebaseUser || (!isStaffRole(authSession?.role) && authSession?.role !== 'teacher')) {
       throw new Error('إدارة المواد التعليمية متاحة للإدارة أو المعلم المعتمد فقط.');
     }
     const materialId = payload.id ? sanitizeId(payload.id) : `mat_${Date.now()}`;
@@ -3571,7 +3777,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const deleteCourseMaterial = async (courseId: CourseId, materialId: string) => {
-    if (!firebaseUser || authSession?.role !== 'admin') {
+    if (!firebaseUser || !isStaffRole(authSession?.role)) {
       throw new Error('حذف المواد التعليمية مخصص للإدارة فقط.');
     }
     try {
@@ -3582,7 +3788,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const seedDefaultCourseMaterials = async (targetCourseId?: CourseId): Promise<number> => {
-    if (!firebaseUser || authSession?.role !== 'admin') {
+    if (!firebaseUser || !isStaffRole(authSession?.role)) {
       throw new Error('نشر المواد المبدئية للدورات مخصص للإدارة فقط.');
     }
     const courseList: CourseId[] = targetCourseId
@@ -3622,7 +3828,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const cleanupLegacyDemoRecords = async (): Promise<{ deletedCount: number }> => {
-    if (!firebaseUser || authSession?.role !== 'admin') {
+    if (!firebaseUser || !isStaffRole(authSession?.role)) {
       throw new Error('تنظيف السجلات التجريبية القديمة مخصص للإدارة فقط.');
     }
     const collectionsToScan = ['lessons', 'enrollments', 'teacherApplications', 'users'] as const;
@@ -3657,7 +3863,10 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       value={{
         route,
         selectedCourseId,
+        pendingInviteToken,
+        clearPendingInviteToken,
         navigate,
+        focusHomepageLogin,
         authReady,
         firebaseUser,
         auth: authSession,
@@ -3675,16 +3884,19 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
         adminAccountModalOpen,
         secretAdminVerified,
         openAdminAccountModal,
-        openSecretAdminModal,
         closeAdminAccountModal,
-        registerLogoSecretClick,
-        loginToSecretAdminPortal,
         verifySecretAdminSession,
         fetchManagedAccounts,
         createManagedAccount,
         updateManagedAccount,
         resetManagedAccountPassword,
+        generateManagedAccountSetupLink,
         deleteManagedAccount,
+        fetchInvitations,
+        createInvitation,
+        revokeInvitation,
+        verifyInvitationToken,
+        acceptInvitation,
         coursesCatalog,
         enrollments,
         courseAccessGrants,

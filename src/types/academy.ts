@@ -13,7 +13,7 @@ export type PageRoute =
 
 export type CourseId = 'noor-albayan' | 'tuhfat-alatfal' | 'tajweed-correction';
 
-export type UserRole = 'student' | 'teacher' | 'admin';
+export type UserRole = 'student' | 'teacher' | 'manager' | 'admin';
 
 export type AccountStatus = 'pending' | 'approved' | 'suspended';
 
@@ -63,6 +63,7 @@ export interface UserProfileRecord {
   displayName: string;
   role: UserRole;
   accountStatus: AccountStatus;
+  canManageManagers?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -228,7 +229,7 @@ export interface LessonSession {
 export interface LessonParticipant {
   uid: string;
   displayName: string;
-  role: 'student' | 'teacher' | 'admin';
+  role: 'student' | 'teacher' | 'manager' | 'admin';
   state: 'waiting' | 'in_room' | 'left';
   audioEnabled: boolean;
   videoEnabled: boolean;
@@ -432,6 +433,8 @@ export interface AuthSession {
   email: string;
   emailVerified: boolean;
   accountStatus: AccountStatus;
+  isSuperAdmin?: boolean;
+  canManageManagers?: boolean;
 }
 
 export interface ManagedAccountRecord {
@@ -445,6 +448,8 @@ export interface ManagedAccountRecord {
   accountStatus: AccountStatus;
   emailVerified: boolean;
   disabled: boolean;
+  isSuperAdmin?: boolean;
+  canManageManagers?: boolean;
   createdAt?: string;
   updatedAt?: string;
   teacherProfile?: {
@@ -459,12 +464,14 @@ export interface ManagedAccountRecord {
 }
 
 export interface CreateManagedAccountPayload {
-  username: string;
+  username?: string;
   fullName: string;
   email?: string;
-  password: string;
-  confirmPassword: string;
-  role: 'teacher' | 'admin';
+  password?: string;
+  confirmPassword?: string;
+  role: 'teacher' | 'manager';
+  provisioningMode?: 'direct_password' | 'setup_link';
+  canManageManagers?: boolean;
   requiresApproval?: boolean;
   phone?: string;
   qualifications?: string;
@@ -475,9 +482,15 @@ export interface CreateManagedAccountPayload {
   recitationNote?: string;
 }
 
+export interface CreateManagedAccountResult {
+  account: ManagedAccountRecord;
+  passwordSetupLink?: string;
+}
+
 export interface UpdateManagedAccountPayload {
   accountStatus?: AccountStatus;
   role?: UserRole;
+  canManageManagers?: boolean;
   username?: string;
   email?: string;
   fullName?: string;
@@ -489,5 +502,47 @@ export interface UpdateManagedAccountPayload {
   availabilityWindows?: string[];
   recitationNote?: string;
   teacherStatus?: TeacherApplicationStatus;
+}
+
+export type InvitationStatus = 'pending' | 'accepted' | 'revoked' | 'expired';
+
+export interface InvitationRecord {
+  id: string;
+  email: string;
+  fullName: string;
+  role: 'teacher' | 'manager';
+  canManageManagers?: boolean;
+  status: InvitationStatus;
+  createdByUid: string;
+  createdByEmail: string;
+  createdAt?: string;
+  expiresAt?: string;
+  acceptedAt?: string;
+  acceptedByUid?: string;
+  revokedAt?: string;
+}
+
+export interface CreateInvitationPayload {
+  email: string;
+  fullName: string;
+  role: 'teacher' | 'manager';
+  canManageManagers?: boolean;
+  expiresInHours?: number;
+  phone?: string;
+  qualifications?: string;
+  specialties?: CourseId[];
+}
+
+export interface CreateInvitationResponse {
+  invitation: InvitationRecord;
+  activationUrl: string;
+}
+
+export interface VerifiedInvitationInfo {
+  valid: boolean;
+  email: string;
+  fullName: string;
+  role: 'teacher' | 'manager';
+  expiresAt: string;
 }
 

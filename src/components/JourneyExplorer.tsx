@@ -5,13 +5,13 @@ import { useAcademy } from '../context/AcademyContext';
 
 export const JourneyExplorer: React.FC = () => {
   const [activeRole, setActiveRole] = useState<'student' | 'teacher'>('student');
-  const { navigate } = useAcademy();
+  const { navigate, focusHomepageLogin } = useAcademy();
 
   const currentJourney = ROLE_JOURNEYS.find((j) => j.role === activeRole) ?? ROLE_JOURNEYS[0];
 
   const handleAction = () => {
     if (activeRole === 'student') navigate('register');
-    else navigate('auth');
+    else focusHomepageLogin();
   };
 
   const actionLabel =
