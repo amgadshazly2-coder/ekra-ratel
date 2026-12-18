@@ -28,6 +28,7 @@ import {
   formatSupabaseErrorArabic,
   getDashboardRouteForRole,
   getSupabaseClient,
+  getSupabaseConfigErrorMessage,
   normalizeProfileRecord,
   type ProfileLoadResult,
 } from '../lib/supabase';
@@ -764,7 +765,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return {
         ok: false,
         code: 'NOT_CONFIGURED',
-        message: 'إعدادات Supabase غير مكتملة بعد. يرجى إضافة متغيرات البيئة أولاً.',
+        message: getSupabaseConfigErrorMessage(),
       };
     }
 
@@ -935,7 +936,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!supabase) {
         return {
           ok: false,
-          error: 'إعدادات Supabase غير مكتملة بعد. يرجى إضافة متغيرات البيئة أولاً.',
+          error: getSupabaseConfigErrorMessage(),
         };
       }
       const { data, error } = await supabase.auth.signInWithPassword({
@@ -995,7 +996,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const resetPassword = useCallback(async (email: string) => {
     const supabase = await getSupabaseClient();
     if (!supabase) {
-      return { ok: false, error: 'إعدادات Supabase غير مكتملة بعد.' };
+      return { ok: false, error: getSupabaseConfigErrorMessage() };
     }
     const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
       redirectTo: `${window.location.origin}/`,
@@ -1008,7 +1009,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const updateOwnPassword = useCallback(async (newPassword: string) => {
     const supabase = await getSupabaseClient();
-    if (!supabase) return { ok: false, error: 'إعدادات Supabase غير مكتملة.' };
+    if (!supabase) return { ok: false, error: getSupabaseConfigErrorMessage() };
     const { error } = await supabase.auth.updateUser({ password: newPassword });
     if (error) return { ok: false, error: formatSupabaseErrorArabic(error) };
     return { ok: true };
@@ -1025,7 +1026,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }) => {
       if (!profile) return { ok: false, error: 'يرجى تسجيل الدخول أولاً.' };
       const supabase = await getSupabaseClient();
-      if (!supabase) return { ok: false, error: 'إعدادات Supabase غير مكتملة.' };
+      if (!supabase) return { ok: false, error: getSupabaseConfigErrorMessage() };
 
       const { error } = await supabase
         .from('profiles')
@@ -1311,7 +1312,7 @@ export const AcademyProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const deleteCourseMaterial = useCallback(
     async (material: CourseRestrictedMaterial) => {
       const supabase = await getSupabaseClient();
-      if (!supabase) return { ok: false, error: 'إعدادات Supabase غير مكتملة.' };
+      if (!supabase) return { ok: false, error: getSupabaseConfigErrorMessage() };
       if (material.storage_path) {
         await supabase.storage.from('course-materials').remove([material.storage_path]);
       }

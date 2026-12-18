@@ -107,12 +107,60 @@ let cachedClient: SupabaseClient | null = null;
 let initPromise: Promise<SupabaseClient | null> | null = null;
 let configChecked = false;
 let isConfiguredFlag = false;
+let lastMissingVars: string[] = [];
+let lastConfigError: string | null = null;
+
+function isValidClientSupabaseUrl(raw: string): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:') return Boolean(parsed.hostname);
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function readBuildTimePublicSupabaseConfig(): { url: string; publicKey: string } {
+  const url = (import.meta.env.VITE_SUPABASE_URL || '').trim();
+  const publicKey = (
+    import.meta.env.VITE_SUPABASE_ANON_KEY ||
+    import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    ''
+  ).trim();
+  return { url, publicKey };
+}
 
 export function isSupabaseConfiguredSync(): boolean {
   if (configChecked) return isConfiguredFlag;
-  const envUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
-  const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
-  return Boolean(envUrl && envKey);
+  const { url, publicKey } = readBuildTimePublicSupabaseConfig();
+  return Boolean(isValidClientSupabaseUrl(url) && publicKey && !publicKey.startsWith('sb_secret_'));
+}
+
+export function getSupabaseConfigStatus(): {
+  configured: boolean;
+  missing: string[];
+  error: string | null;
+} {
+  return {
+    configured: isConfiguredFlag,
+    missing: [...lastMissingVars],
+    error: lastConfigError,
+  };
+}
+
+export function getSupabaseConfigErrorMessage(): string {
+  if (lastConfigError) return lastConfigError;
+  if (lastMissingVars.length > 0) {
+    return `إعدادات Supabase غير مكتملة. المتغيرات الناقصة أو غير الصالحة: ${lastMissingVars.join('، ')}.`;
+  }
+  return 'إعدادات Supabase غير مكتملة بعد. يرجى إضافة متغيرات البيئة (VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY أو VITE_SUPABASE_PUBLISHABLE_KEY) ثم إعادة تشغيل أو نشر التطبيق.';
 }
 
 export async function getSupabaseClient(): Promise<SupabaseClient | null> {
@@ -120,49 +168,90 @@ export async function getSupabaseClient(): Promise<SupabaseClient | null> {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
-    let url = (import.meta.env.VITE_SUPABASE_URL || '').trim();
-    let anonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+    let { url, publicKey } = readBuildTimePublicSupabaseConfig();
+    let missingVars: string[] = [];
+    let fetchErrorMessage: string | null = null;
 
-    // Fallback: fetch public non-secret Supabase URL/anonKey from our server
-    if (!url || !anonKey) {
+    if (publicKey.startsWith('sb_secret_')) {
+      publicKey = '';
+      fetchErrorMessage =
+        'تم وضع مفتاح سري (sb_secret_) داخل متغير عام للواجهة الأمامية. يرجى استخدام Anon Key أو Publishable Key فقط.';
+    }
+
+    // Fallback: fetch public non-secret Supabase URL/key from our server endpoint
+    if (!isValidClientSupabaseUrl(url) || !publicKey) {
       try {
-        const res = await fetch('/api/supabase/config');
+        const res = await fetch('/api/supabase/config', { cache: 'no-store' });
         if (res.ok) {
           const data = (await res.json()) as {
             configured?: boolean;
             url?: string;
             anonKey?: string;
+            missing?: string[];
           };
-          if (data.configured && data.url && data.anonKey) {
-            url = data.url;
-            anonKey = data.anonKey;
+          if (
+            data.configured &&
+            data.url &&
+            data.anonKey &&
+            isValidClientSupabaseUrl(data.url.trim()) &&
+            !data.anonKey.trim().startsWith('sb_secret_')
+          ) {
+            url = data.url.trim();
+            publicKey = data.anonKey.trim();
+            fetchErrorMessage = null;
+            missingVars = [];
+          } else if (Array.isArray(data.missing) && data.missing.length > 0) {
+            missingVars = data.missing;
           }
+        } else {
+          fetchErrorMessage = `تعذر جلب إعدادات Supabase من الخادم (/api/supabase/config - HTTP ${res.status}). تأكد من إضافة متغيرات البيئة في منصة النشر.`;
         }
       } catch {
-        // leave unconfigured gracefully
+        fetchErrorMessage =
+          'تعذر الاتصال بنقطة إعدادات Supabase (/api/supabase/config). تحقق من تشغيل الخادم وإضافة متغيرات البيئة.';
+      }
+    }
+
+    if (missingVars.length === 0) {
+      if (!isValidClientSupabaseUrl(url)) {
+        missingVars.push('VITE_SUPABASE_URL');
+      }
+      if (!publicKey) {
+        missingVars.push('VITE_SUPABASE_ANON_KEY (أو VITE_SUPABASE_PUBLISHABLE_KEY)');
       }
     }
 
     configChecked = true;
-    if (!url || !anonKey) {
+    if (!isValidClientSupabaseUrl(url) || !publicKey) {
       isConfiguredFlag = false;
+      lastMissingVars = missingVars;
+      lastConfigError = fetchErrorMessage;
       return null;
     }
 
-    isConfiguredFlag = true;
-    cachedClient = createClient(url, anonKey, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: true,
-      },
-    });
-    return cachedClient;
+    try {
+      cachedClient = createClient(url, publicKey, {
+        auth: {
+          persistSession: true,
+          autoRefreshToken: true,
+          detectSessionInUrl: true,
+        },
+      });
+      isConfiguredFlag = true;
+      lastMissingVars = [];
+      lastConfigError = null;
+      return cachedClient;
+    } catch {
+      isConfiguredFlag = false;
+      lastMissingVars = missingVars;
+      lastConfigError = 'تعذر تهيئة اتصال Supabase. تحقق من صحة رابط المشروع والمفتاح العام.';
+      return null;
+    }
   })();
 
   const result = await initPromise;
   if (!result) {
-    // Allow retry if server env becomes available later
+    // Allow retry once environment variables or network recover
     initPromise = null;
   }
   return result;

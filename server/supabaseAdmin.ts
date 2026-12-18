@@ -34,30 +34,110 @@ export interface AuthenticatedCaller {
 let cachedAdminClient: SupabaseClient | null = null;
 let cachedConfigKey = '';
 
-export function getPublicSupabaseConfig(): {
+export function isValidSupabaseUrl(raw: string): boolean {
+  if (!raw) return false;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:') return Boolean(parsed.hostname);
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isSecretSupabaseKey(raw: string): boolean {
+  return raw.startsWith('sb_secret_');
+}
+
+export interface PublicSupabaseConfig {
   configured: boolean;
   url: string;
   anonKey: string;
-} {
+  keyType: 'publishable' | 'anon_jwt' | 'other' | 'missing' | 'invalid_secret_key';
+  missing: string[];
+}
+
+export function getPublicSupabaseConfig(): PublicSupabaseConfig {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
-  const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  const publicKey = (
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    ''
+  ).trim();
+
+  const missing: string[] = [];
+  if (!isValidSupabaseUrl(url)) {
+    missing.push('SUPABASE_URL / VITE_SUPABASE_URL');
+  }
+
+  let keyType: PublicSupabaseConfig['keyType'] = 'missing';
+  if (!publicKey) {
+    missing.push('SUPABASE_ANON_KEY (أو SUPABASE_PUBLISHABLE_KEY)');
+  } else if (isSecretSupabaseKey(publicKey)) {
+    keyType = 'invalid_secret_key';
+    missing.push('SUPABASE_ANON_KEY (المفتاح الحالي سري sb_secret_ ولا يجوز إرساله للمتصفح)');
+  } else if (publicKey.startsWith('sb_publishable_')) {
+    keyType = 'publishable';
+  } else if (publicKey.startsWith('eyJ')) {
+    keyType = 'anon_jwt';
+  } else {
+    keyType = 'other';
+  }
+
+  const configured = missing.length === 0;
   return {
-    configured: Boolean(url && anonKey),
-    url: url && anonKey ? url : '',
-    anonKey: url && anonKey ? anonKey : '',
+    configured,
+    url: configured ? url : '',
+    anonKey: configured ? publicKey : '',
+    keyType,
+    missing,
+  };
+}
+
+export function getSupabaseServerDiagnostics(): {
+  publicConfigured: boolean;
+  adminConfigured: boolean;
+  missingPublic: string[];
+  missingAdmin: string[];
+  keyType: PublicSupabaseConfig['keyType'];
+} {
+  const pub = getPublicSupabaseConfig();
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const missingAdmin: string[] = [];
+  if (!isValidSupabaseUrl(url)) {
+    missingAdmin.push('SUPABASE_URL');
+  }
+  if (!serviceKey) {
+    missingAdmin.push('SUPABASE_SERVICE_ROLE_KEY');
+  }
+  return {
+    publicConfigured: pub.configured,
+    adminConfigured: missingAdmin.length === 0,
+    missingPublic: pub.missing,
+    missingAdmin,
+    keyType: pub.keyType,
   };
 }
 
 export function isSupabaseAdminConfigured(): boolean {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  return Boolean(url && serviceKey);
+  return Boolean(isValidSupabaseUrl(url) && serviceKey);
 }
 
 export function getSupabaseAdmin(): SupabaseClient | null {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  if (!url || !serviceKey) {
+  if (!isValidSupabaseUrl(url) || !serviceKey) {
     return null;
   }
 

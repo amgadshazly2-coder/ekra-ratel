@@ -10,6 +10,7 @@ import {
   getAppBaseUrl,
   getPublicSupabaseConfig,
   getSupabaseAdmin,
+  getSupabaseServerDiagnostics,
   isSupabaseAdminConfigured,
   isValidEmail,
   isValidUuid,
@@ -167,10 +168,12 @@ export function createApiApp(): express.Express {
   // --------------------------------------------------------------------------
   app.get('/api/supabase/config', (_req, res) => {
     const cfg = getPublicSupabaseConfig();
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       configured: cfg.configured,
       url: cfg.url,
       anonKey: cfg.anonKey,
+      missing: cfg.missing,
     });
   });
 
@@ -1588,6 +1591,16 @@ export async function startServer(): Promise<void> {
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
+  }
+
+  const diag = getSupabaseServerDiagnostics();
+  if (!diag.publicConfigured || !diag.adminConfigured) {
+    const missingNames = Array.from(new Set([...diag.missingPublic, ...diag.missingAdmin]));
+    console.warn(
+      `[supabase] Incomplete environment configuration. Missing/invalid: ${missingNames.join(', ')}`
+    );
+  } else {
+    console.log(`[supabase] Configuration verified (public key type: ${diag.keyType}).`);
   }
 
   const port = Number(process.env.PORT || 3000);
