@@ -5,9 +5,8 @@ import {
   ChevronLeft,
   Clock,
   Compass,
+  Loader2,
   Lock,
-  LogIn,
-  LogOut,
   Mail,
   PlaySquare,
   ShieldCheck,
@@ -20,7 +19,7 @@ import {
   LESSON_ETIQUETTE,
 } from '../data/academyData';
 import { useAcademy } from '../context/AcademyContext';
-import { CourseId, UserRole } from '../types/academy';
+import { CourseId } from '../types/academy';
 import {
   AcademyArchEmblem,
   GeometricCornerPattern,
@@ -89,25 +88,43 @@ const FEATURED_COURSE_CARDS: {
 ];
 
 export const HomePage: React.FC = () => {
-  const {
-    navigate,
-    openEnrollmentDrawer,
-    firebaseUser,
-    auth,
-    loginWithEmail,
-    signInWithGoogle,
-    resetPassword,
-    logout,
-    refreshAuthUser,
-  } = useAcademy();
+  const { navigate, openEnrollmentDrawer, profile, signIn, signOut, resetPassword } = useAcademy();
 
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
-  const [loginLoading, setLoginLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
-  const [resetLoading, setResetLoading] = useState(false);
+  const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [loginInfo, setLoginInfo] = useState('');
+  const [forgotMode, setForgotMode] = useState(false);
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError('');
+    setLoginInfo('');
+    setLoginBusy(true);
+    const res = await signIn(loginEmail, loginPassword);
+    setLoginBusy(false);
+    if (!res.ok) {
+      setLoginError(res.error || 'تعذر تسجيل الدخول.');
+    } else {
+      setLoginPassword('');
+    }
+  };
+
+  const handleForgotSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError('');
+    setLoginInfo('');
+    setLoginBusy(true);
+    const res = await resetPassword(loginEmail);
+    setLoginBusy(false);
+    if (!res.ok) {
+      setLoginError(res.error || 'تعذر إرسال رابط الاستعادة.');
+    } else {
+      setLoginInfo('تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
+    }
+  };
+
   const [parallaxOffset, setParallaxOffset] = useState({ x: 0, y: 0 });
   const rafRef = useRef<number | null>(null);
 
@@ -129,73 +146,6 @@ export const HomePage: React.FC = () => {
   const handleStageMouseLeave = () => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     setParallaxOffset({ x: 0, y: 0 });
-  };
-
-  const routeAfterLogin = (role: UserRole) => {
-    if (role === 'super_admin' || role === 'admin') navigate('admin-dashboard');
-    else if (role === 'teacher') navigate('teacher-dashboard');
-    else navigate('student-dashboard');
-  };
-
-  const handleStandardLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!loginEmail.trim() || !loginPassword) {
-      setLoginError('يرجى إدخال اسم المستخدم أو البريد الإلكتروني وكلمة المرور.');
-      return;
-    }
-    setLoginError('');
-    setLoginInfo('');
-    setLoginLoading(true);
-    try {
-      const session = await loginWithEmail(loginEmail.trim(), loginPassword);
-      routeAfterLogin(session.role);
-    } catch (err) {
-      setLoginError(
-        err instanceof Error
-          ? err.message
-          : 'البريد الإلكتروني أو كلمة المرور غير صحيحة أو الحساب غير مفعّل.'
-      );
-    } finally {
-      setLoginLoading(false);
-    }
-  };
-
-  const handleGoogleLogin = async () => {
-    setLoginError('');
-    setLoginInfo('');
-    setGoogleLoading(true);
-    try {
-      const session = await signInWithGoogle();
-      routeAfterLogin(session.role);
-    } catch (err) {
-      setLoginError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول عبر Google.');
-    } finally {
-      setGoogleLoading(false);
-    }
-  };
-
-  const handleForgotPassword = async () => {
-    if (!loginEmail.trim() || !loginEmail.includes('@')) {
-      setLoginError('اكتب بريدك الإلكتروني أولاً ثم اضغط استعادة كلمة المرور.');
-      return;
-    }
-    setLoginError('');
-    setLoginInfo('');
-    setResetLoading(true);
-    try {
-      await resetPassword(loginEmail.trim());
-      setLoginInfo('تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
-    } catch {
-      setLoginError('تعذر إرسال رابط استعادة كلمة المرور؛ تأكد من صحة البريد الإلكتروني.');
-    } finally {
-      setResetLoading(false);
-    }
-  };
-
-  const getActiveDashboard = () => {
-    if (auth?.role === 'super_admin' || auth?.role === 'admin') return 'admin-dashboard' as const;
-    if (auth?.role === 'teacher') return 'teacher-dashboard' as const;
-    return 'student-dashboard' as const;
   };
 
   return (
@@ -345,202 +295,193 @@ export const HomePage: React.FC = () => {
                   <AcademyArchEmblem className="w-10 h-10" />
                 </div>
 
-                {firebaseUser && firebaseUser.emailVerified && auth ? (
-                  <div className="relative space-y-4 text-center py-2">
-                    <h2 className="font-display text-2xl font-bold text-[#17241D]">
-                      أهلاً بك، {auth.name}
+                <div className="relative space-y-3.5 py-1">
+                  <div className="text-center space-y-1">
+                    <h2 className="font-display text-[26px] font-bold text-[#18261F] leading-tight">
+                      مرحبا بك في اقرأ ورتّل
                     </h2>
-                    <p className="text-xs sm:text-sm text-[#56645C]">
-                      الحساب المفعّل:{' '}
-                      <strong className="text-[#0D4A38]">
-                        {auth.role === 'super_admin'
-                          ? 'المدير العام للأكاديمية'
-                          : auth.role === 'admin'
-                            ? 'مدير الأكاديمية'
-                            : auth.role === 'teacher'
-                              ? 'معلم قرآن كريم'
-                              : 'طالب بالأكاديمية'}
-                      </strong>
-                      {auth.accountStatus === 'pending'
-                        ? ' · بانتظار موافقة الإدارة'
-                        : auth.accountStatus === 'suspended'
-                          ? ' · موقوف مؤقتاً'
-                          : ''}
+                    <p className="text-xs sm:text-[13px] text-[#5B6860] leading-5">
+                      {profile
+                        ? 'أنت مسجل الدخول حالياً'
+                        : 'سجل دخولك للبدء في رحلتك مع القرآن'}
                     </p>
-                    {auth.mustChangePassword && (
-                      <div className="p-2.5 rounded-xl bg-[#FDF5E4] border border-[#B88E44]/50 text-[11px] leading-5 text-[#7A5618] font-medium">
-                        تنبيه أمني: يجب تغيير كلمة المرور المؤقتة فور فتح لوحة التحكم قبل استئناف العمل.
-                      </div>
-                    )}
+                  </div>
+
+                  {profile ? (
                     <div className="space-y-2.5 pt-2">
+                      <div className="p-3 rounded-xl bg-[#FAF7F0] border border-[#E3D6BA] text-center">
+                        <p className="text-sm font-bold text-[#18261F]">{profile.full_name}</p>
+                        <p className="text-xs text-[#5B6860] mt-0.5">
+                          {profile.role === 'teacher'
+                            ? profile.account_status === 'approved'
+                              ? 'مدرّس معتمد'
+                              : 'حساب مدرّس (غير مفعل)'
+                            : profile.account_status === 'approved'
+                            ? 'طالب معتمد'
+                            : 'حساب طالب (قيد المراجعة)'}
+                        </p>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => navigate(getActiveDashboard())}
-                        className="w-full py-2.5 px-5 rounded-full bg-[#0B4A35] hover:bg-[#083628] text-[#FAF7F0] text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        onClick={() =>
+                          navigate(
+                            profile.role === 'teacher' ? 'teacher-dashboard' : 'student-dashboard'
+                          )
+                        }
+                        className="w-full py-2.5 px-5 rounded-full bg-[#0B4A35] hover:bg-[#083628] text-[#FAF7F0] text-sm font-bold flex items-center justify-center gap-2 shadow-[0_6px_16px_rgba(11,74,53,0.28)] transition-colors cursor-pointer min-h-[44px]"
                       >
-                        <span>
-                          {auth.mustChangePassword
-                            ? 'تغيير كلمة المرور والدخول إلى لوحة التحكم'
-                            : 'الانتقال إلى لوحة التحكم'}
-                        </span>
-                        <ArrowLeft className="w-4 h-4" />
+                        <span>الدخول إلى لوحة التحكم</span>
+                        <ArrowLeft className="w-4 h-4 shrink-0" />
                       </button>
                       <button
                         type="button"
                         onClick={() => navigate('quran')}
-                        className="w-full py-2.5 px-5 rounded-full bg-[#F2E9D5] hover:bg-[#E7DABF] text-[#0D4A38] border border-[#DFC99B] text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        className="w-full py-2.5 px-4 rounded-full bg-[#F2E9D5] hover:bg-[#E7DABF] text-[#0D4A38] border border-[#DFC99B] text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer min-h-[42px]"
                       >
-                        <BookOpen className="w-4 h-4" />
+                        <BookOpen className="w-4 h-4 shrink-0" />
                         <span>فتح المصحف التفاعلي</span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => void logout()}
-                        className="w-full py-2 px-4 rounded-full text-xs font-semibold text-[#8F2D2D] hover:bg-[#F3EDE0] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                      >
-                        <LogOut className="w-3.5 h-3.5" />
-                        <span>تسجيل الخروج</span>
-                      </button>
-                    </div>
-                  </div>
-                ) : firebaseUser && !firebaseUser.emailVerified ? (
-                  <div className="relative space-y-4 text-center py-2">
-                    <h2 className="font-display text-2xl font-bold text-[#17241D]">
-                      بانتظار تفعيل البريد الإلكتروني
-                    </h2>
-                    <p className="text-xs leading-6 text-[#56645C]">
-                      يرجى تأكيد الرابط المرسل إلى <strong dir="ltr">{firebaseUser.email}</strong> ثم الضغط على تحديث.
-                    </p>
-                    <div className="space-y-2.5">
-                      <button
-                        type="button"
-                        onClick={() => void refreshAuthUser()}
-                        className="w-full py-2.5 px-5 rounded-full bg-[#0B4A35] hover:bg-[#083628] text-[#FAF7F0] text-sm font-bold cursor-pointer"
-                      >
-                        تحديث حالة التفعيل
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void logout()}
-                        className="w-full py-2 px-4 rounded-full text-xs font-semibold text-[#8F2D2D] hover:bg-[#F3EDE0] cursor-pointer"
+                        onClick={() => void signOut()}
+                        className="w-full py-2 px-4 rounded-full bg-white hover:bg-[#F7F0E2] text-[#7A2020] border border-[#E3D6BA] text-xs font-semibold transition-colors cursor-pointer"
                       >
                         تسجيل الخروج
                       </button>
                     </div>
-                  </div>
-                ) : (
-                  <div className="relative">
-                    <div className="text-center space-y-1">
-                      <h2 className="font-display text-[26px] font-bold text-[#18261F] leading-tight">
-                        مرحباً بك في اقرأ ورتّل
-                      </h2>
-                      <p className="text-xs sm:text-[13px] text-[#5B6860]">
-                        سجل دخولك للبدء في رحلتك مع القرآن
-                      </p>
-                    </div>
-
-                    <form onSubmit={handleStandardLogin} className="mt-5 space-y-3">
+                  ) : forgotMode ? (
+                    <form onSubmit={handleForgotSubmit} className="space-y-3 pt-1">
+                      {loginError && (
+                        <div className="p-2.5 rounded-xl bg-[#FDF0F0] border border-[#E5B8B8] text-xs text-[#8B2525]">
+                          {loginError}
+                        </div>
+                      )}
+                      {loginInfo && (
+                        <div className="p-2.5 rounded-xl bg-[#E9F5EE] border border-[#A7D3B9] text-xs text-[#0D4A38]">
+                          {loginInfo}
+                        </div>
+                      )}
                       <div className="relative">
-                        <Mail className="w-4 h-4 text-[#7D857E] absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <Mail className="w-4 h-4 text-[#6B7670] absolute right-3.5 top-1/2 -translate-y-1/2" />
                         <input
-                          type="text"
+                          type="email"
                           required
-                          autoComplete="username"
-                          aria-label="اسم المستخدم أو البريد الإلكتروني"
+                          dir="ltr"
                           value={loginEmail}
                           onChange={(e) => setLoginEmail(e.target.value)}
-                          placeholder="اسم المستخدم أو البريد الإلكتروني"
-                          className="w-full bg-white border border-[#E3D6BA] focus:border-[#0B4A35] focus:outline-none rounded-full py-2.5 pr-11 pl-4 text-sm text-[#18201C] placeholder:text-[#7D857E] shadow-inner"
+                          placeholder="البريد الإلكتروني"
+                          className="w-full pr-10 pl-4 py-2.5 rounded-full border border-[#DFD5C0] bg-white text-sm text-right focus:outline-none focus:border-[#0B4A35]"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={loginBusy}
+                        className="w-full py-2.5 px-5 rounded-full bg-[#0B4A35] hover:bg-[#083628] disabled:opacity-60 text-[#FAF7F0] text-sm font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer min-h-[44px]"
+                      >
+                        {loginBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                        <span>إرسال رابط استعادة كلمة المرور</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setForgotMode(false);
+                          setLoginError('');
+                          setLoginInfo('');
+                        }}
+                        className="w-full text-center text-xs text-[#0B4A35] font-semibold hover:underline cursor-pointer"
+                      >
+                        العودة إلى تسجيل الدخول
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleLoginSubmit} className="space-y-3 pt-1">
+                      {loginError && (
+                        <div className="p-2.5 rounded-xl bg-[#FDF0F0] border border-[#E5B8B8] text-xs text-[#8B2525]">
+                          {loginError}
+                        </div>
+                      )}
+                      {loginInfo && (
+                        <div className="p-2.5 rounded-xl bg-[#E9F5EE] border border-[#A7D3B9] text-xs text-[#0D4A38]">
+                          {loginInfo}
+                        </div>
+                      )}
+
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-[#6B7670] absolute right-3.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="email"
+                          required
+                          dir="ltr"
+                          value={loginEmail}
+                          onChange={(e) => setLoginEmail(e.target.value)}
+                          placeholder="البريد الإلكتروني"
+                          className="w-full pr-10 pl-4 py-2.5 rounded-full border border-[#DFD5C0] bg-white text-sm text-right focus:outline-none focus:border-[#0B4A35]"
                         />
                       </div>
 
                       <div className="relative">
-                        <Lock className="w-4 h-4 text-[#7D857E] absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <Lock className="w-4 h-4 text-[#6B7670] absolute right-3.5 top-1/2 -translate-y-1/2" />
                         <input
                           type="password"
                           required
-                          autoComplete="current-password"
-                          aria-label="كلمة المرور"
                           value={loginPassword}
                           onChange={(e) => setLoginPassword(e.target.value)}
                           placeholder="كلمة المرور"
-                          className="w-full bg-white border border-[#E3D6BA] focus:border-[#0B4A35] focus:outline-none rounded-full py-2.5 pr-11 pl-4 text-sm text-[#18201C] placeholder:text-[#7D857E] shadow-inner"
+                          className="w-full pr-10 pl-4 py-2.5 rounded-full border border-[#DFD5C0] bg-white text-sm focus:outline-none focus:border-[#0B4A35]"
                         />
-                      </div>
-
-                      <div className="flex justify-end px-1">
-                        <button
-                          type="button"
-                          disabled={resetLoading}
-                          onClick={() => void handleForgotPassword()}
-                          className="text-[11px] font-semibold text-[#0D4A38] hover:text-[#B6822A] hover:underline cursor-pointer disabled:opacity-50"
-                        >
-                          {resetLoading ? 'جاري الإرسال...' : 'نسيت كلمة المرور؟'}
-                        </button>
                       </div>
 
                       <button
                         type="submit"
-                        disabled={loginLoading || googleLoading}
-                        className="w-full py-2.5 px-5 rounded-full bg-[#0B4A35] hover:bg-[#083628] text-[#FAF7F0] text-sm font-bold flex items-center justify-center gap-2 shadow-[0_6px_16px_rgba(11,74,53,0.28)] transition-colors cursor-pointer disabled:opacity-60 min-h-[44px]"
+                        disabled={loginBusy}
+                        className="w-full py-2.5 px-5 rounded-full bg-[#0B4A35] hover:bg-[#083628] disabled:opacity-60 text-[#FAF7F0] text-sm font-bold flex items-center justify-center gap-2 shadow-[0_6px_16px_rgba(11,74,53,0.28)] transition-colors cursor-pointer min-h-[44px]"
                       >
-                        <LogIn className="w-4 h-4 shrink-0" />
-                        <span>{loginLoading ? 'جاري تسجيل الدخول...' : 'تسجيل الدخول'}</span>
+                        {loginBusy && <Loader2 className="w-4 h-4 animate-spin" />}
+                        <span>{loginBusy ? 'جارٍ تسجيل الدخول...' : 'تسجيل الدخول'}</span>
                       </button>
-                    </form>
 
-                    {/* Divider "أو" */}
-                    <div className="flex items-center gap-3 my-3.5" aria-hidden="true">
-                      <div className="h-px flex-1 bg-[#DDD0B5]" />
-                      <span className="text-xs font-semibold text-[#6F6A5F]">أو</span>
-                      <div className="h-px flex-1 bg-[#DDD0B5]" />
-                    </div>
-
-                    {/* Google Sign-In matching Cream Panel Aesthetic */}
-                    <button
-                      type="button"
-                      disabled={loginLoading || googleLoading}
-                      onClick={() => void handleGoogleLogin()}
-                      className="w-full py-2.5 px-4 rounded-full bg-[#F2E9D5] hover:bg-[#E7DABF] text-[#0D4A38] border border-[#DFC99B] text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer disabled:opacity-60 min-h-[44px]"
-                    >
-                      <span>{googleLoading ? 'جاري الاتصال بـ Google...' : 'الدخول السريع بحساب Google'}</span>
-                    </button>
-
-                    {loginInfo && (
-                      <div
-                        role="status"
-                        className="mt-3 p-2.5 rounded-xl bg-[#EEF7F1] border border-[#B8DEC5] text-[11px] leading-5 text-[#0D4A38] text-center"
-                      >
-                        {loginInfo}
+                      <div className="text-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForgotMode(true);
+                            setLoginError('');
+                            setLoginInfo('');
+                          }}
+                          className="text-xs text-[#5B6860] hover:text-[#0B4A35] cursor-pointer"
+                        >
+                          نسيت كلمة المرور؟
+                        </button>
                       </div>
-                    )}
 
-                    {loginError && (
-                      <div
-                        role="alert"
-                        className="mt-3 p-2.5 rounded-xl bg-[#FDF2F2] border border-[#E7B5B5] text-[11px] leading-5 text-[#8A2424] text-center"
-                      >
-                        {loginError}
+                      <div className="flex items-center gap-3" aria-hidden="true">
+                        <div className="h-px flex-1 bg-[#DDD0B5]" />
+                        <span className="text-[11px] font-semibold text-[#6F6A5F]">أو</span>
+                        <div className="h-px flex-1 bg-[#DDD0B5]" />
                       </div>
-                    )}
 
-                    <div className="mt-4 text-center space-y-1.5">
-                      <p className="text-xs sm:text-[13px] text-[#56645C]">
-                        طالب جديد وليس لديك حساب؟{' '}
+                      <button
+                        type="button"
+                        onClick={() => navigate('quran')}
+                        className="w-full py-2 px-4 rounded-full bg-[#F2E9D5] hover:bg-[#E7DABF] text-[#0D4A38] border border-[#DFC99B] text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer min-h-[40px]"
+                      >
+                        <BookOpen className="w-4 h-4 shrink-0" />
+                        <span>تصفح المصحف الشريف والتكرار</span>
+                      </button>
+
+                      <p className="text-center text-xs text-[#5B6860] pt-1">
+                        ليس لديك حساب؟{' '}
                         <button
                           type="button"
                           onClick={() => navigate('register')}
-                          className="font-bold text-[#B6822A] hover:text-[#8E621A] underline-offset-2 hover:underline cursor-pointer"
+                          className="text-[#B88E44] hover:text-[#96712D] font-bold cursor-pointer"
                         >
                           سجل الآن
                         </button>
                       </p>
-                      <p className="text-[11px] text-[#7A7B72]">
-                        تسجيل دخول موحد للطلاب والمعلمين والإدارة
-                      </p>
-                    </div>
-                  </div>
-                )}
+                    </form>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -610,7 +551,7 @@ export const HomePage: React.FC = () => {
 
                 <button
                   type="button"
-                  onClick={() => navigate(auth ? getActiveDashboard() : 'courses')}
+                  onClick={() => navigate('courses')}
                   className="group flex flex-col items-center text-center gap-2 px-1 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#E7C374]"
                 >
                   <span className="w-12 h-12 rounded-t-[20px] rounded-b-lg border border-[#DFB664]/65 bg-[#093224]/70 group-hover:border-[#F5DC9C] group-hover:bg-[#0D4A38] flex items-center justify-center text-[#F2D48E] shadow-inner transition-colors">
@@ -779,7 +720,7 @@ export const HomePage: React.FC = () => {
                   <div className="pt-2 space-y-2 text-xs text-[#FAF7F0]/80">
                     <div className="flex items-center gap-2">
                       <Clock className="w-4 h-4 text-[#D4B475]" />
-                      <span>مزامنة فورية لتقدم الحفظ والختمات مع لوحة الطالب</span>
+                      <span>حفظ تلقائي لتقدم الحفظ والختمات وآخر موضع قراءة على جهازك</span>
                     </div>
                   </div>
                   <button
@@ -818,16 +759,16 @@ export const HomePage: React.FC = () => {
                 هل أنت مستعد لحجز حصتك التقييمية الأولى؟
               </h2>
               <p className="text-base leading-7 text-[#4B5851]">
-                سجّل بياناتك في بوابة الطالب أو تواصل مباشرة عبر الواتساب لتحديد الموعد المناسب دون الحاجة لأي بطاقة بنكية.
+                قدّم طلب الالتحاق بالدورة المناسبة أو تواصل مباشرة عبر الواتساب لتحديد الموعد المناسب دون الحاجة لأي بطاقة بنكية.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 shrink-0">
               <button
                 type="button"
-                onClick={() => navigate('register')}
+                onClick={() => openEnrollmentDrawer('noor-albayan')}
                 className="px-6 py-3 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                تسجيل طالب جديد
+                تقديم طلب الالتحاق
               </button>
               <button
                 type="button"

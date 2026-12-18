@@ -5,19 +5,19 @@ import { useAcademy } from '../context/AcademyContext';
 
 export const JourneyExplorer: React.FC = () => {
   const [activeRole, setActiveRole] = useState<'student' | 'teacher'>('student');
-  const { navigate, focusHomepageLogin } = useAcademy();
+  const { navigate } = useAcademy();
 
   const currentJourney = ROLE_JOURNEYS.find((j) => j.role === activeRole) ?? ROLE_JOURNEYS[0];
 
   const handleAction = () => {
     if (activeRole === 'student') navigate('register');
-    else focusHomepageLogin();
+    else navigate('contact');
   };
 
   const actionLabel =
     activeRole === 'student'
-      ? 'ابدأ رحلة الطالب وسجّل الآن'
-      : 'دخول المعلمين المعتمدين';
+      ? 'ابدأ رحلة الطالب وقدّم الآن'
+      : 'تواصل مع إدارة الأكاديمية';
 
   return (
     <section className="py-16 sm:py-20 border-t border-[#E2D9C5]" aria-labelledby="journeys-heading">

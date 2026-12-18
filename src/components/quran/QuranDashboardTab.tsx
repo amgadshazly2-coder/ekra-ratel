@@ -36,11 +36,11 @@ const QUALITY_LABELS: Record<QuranRevisionQuality, string> = {
 
 export const QuranDashboardTab: React.FC<QuranDashboardTabProps> = ({ onJumpToPosition }) => {
   const {
-    auth,
     surahProgress,
     quranState,
     quranBookmarks,
     quranRevisions,
+    quranSyncMode,
     updateQuranState,
     removeQuranBookmark,
     logQuranRevision,
@@ -115,14 +115,14 @@ export const QuranDashboardTab: React.FC<QuranDashboardTabProps> = ({ onJumpToPo
       <div className="p-4 bg-[#F3EDE0] border border-[#E2D9C5] rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="space-y-0.5">
           <p className="text-sm font-bold text-[#0D4A38]">
-            {auth?.emailVerified
-              ? 'مزامنة سحابية مفعّلة مع حسابك (Cloud Firestore)'
-              : 'حفظ محلي مؤقت على هذا المتصفح'}
+            {quranSyncMode === 'cloud'
+              ? 'مزامنة سحابية تلقائية مع حسابك في Supabase'
+              : 'حفظ تلقائي لتقدمك على هذا المتصفح'}
           </p>
           <p className="text-xs text-[#4B5851]">
-            {auth?.emailVerified
-              ? 'تُحفظ الإشارات المرجعية والآيات المحفوظة وسجل المراجعة وآخر موضع قراءة تلقائياً وبخصوصية تامة.'
-              : 'سجّل الدخول بحسابك لحفظ التقدم والمراجعة والإشارات المرجعية عبر جميع أجهزتك.'}
+            {quranSyncMode === 'cloud'
+              ? 'تُحفظ الإشارات المرجعية والآيات المحفوظة وسجل المراجعة وآخر موضع قراءة تلقائياً في حسابك.'
+              : 'تُحفظ الإشارات المرجعية والآيات المحفوظة وسجل المراجعة وآخر موضع قراءة تلقائياً على جهازك.'}
           </p>
         </div>
         <button

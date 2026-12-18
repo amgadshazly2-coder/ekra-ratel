@@ -3,89 +3,77 @@ export type PageRoute =
   | 'about'
   | 'courses'
   | 'course-detail'
-  | 'auth'
-  | 'register'
-  | 'student-dashboard'
-  | 'teacher-dashboard'
-  | 'admin-dashboard'
   | 'quran'
   | 'contact'
-  | 'secret-admin-setup';
+  | 'register'
+  | 'teacher-register'
+  | 'student-dashboard'
+  | 'teacher-dashboard';
 
 export type CourseId = 'noor-albayan' | 'tuhfat-alatfal' | 'tajweed-correction';
 
-export type UserRole = 'student' | 'teacher' | 'admin' | 'super_admin';
+/** Only two authoritative roles exist in the platform. */
+export type UserRole = 'student' | 'teacher';
 
-export type AccountStatus = 'pending' | 'approved' | 'suspended';
+export type AccountStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
 
-export type AdminPermission =
-  | 'manage_students'
-  | 'manage_teachers'
-  | 'manage_courses'
-  | 'manage_enrollments'
-  | 'manage_payments'
-  | 'manage_schedule'
-  | 'manage_inquiries'
-  | 'manage_accounts'
-  | 'view_audit'
-  | 'manage_settings';
+export type CourseMaterialKind =
+  | 'lesson_guide'
+  | 'pdf_resource'
+  | 'audio_drill'
+  | 'assignment'
+  | 'quran_track';
 
-export const ADMIN_PERMISSION_LIST: {
-  key: AdminPermission;
-  label: string;
-  description: string;
-}[] = [
-  {
-    key: 'manage_enrollments',
-    label: 'إدارة طلبات الالتحاق',
-    description: 'مراجعة واعتماد ورفض طلبات الالتحاق وإسناد المعلمين وتفعيل الاشتراكات',
-  },
-  {
-    key: 'manage_students',
-    label: 'إدارة الطلاب',
-    description: 'استعراض حسابات الطلاب وتحديث بياناتهم وتفعيلها أو إيقافها',
-  },
-  {
-    key: 'manage_teachers',
-    label: 'إدارة المعلمين',
-    description: 'مراجعة طلبات المعلمين وجدولة المقابلات وإنشاء وإدارة حسابات المعلمين',
-  },
-  {
-    key: 'manage_schedule',
-    label: 'إدارة الفصول والحلقات',
-    description: 'جدولة الحصص المباشرة ومتابعة غرف Agora وحصة الاستهلاك الشهرية',
-  },
-  {
-    key: 'manage_payments',
-    label: 'إدارة المدفوعات اليدوية',
-    description: 'تسجيل المدفوعات اليدوية وتفعيل أو تعليق اشتراكات الدورات',
-  },
-  {
-    key: 'manage_courses',
-    label: 'إدارة الدورات والمواد',
-    description: 'مزامنة الدورات وتفعيلها وإضافة أو حذف المواد التعليمية المحمية',
-  },
-  {
-    key: 'manage_inquiries',
-    label: 'إدارة الرسائل والاستفسارات',
-    description: 'متابعة رسائل صفحة التواصل وتحديث حالة الرد',
-  },
-  {
-    key: 'manage_accounts',
-    label: 'إدارة الحسابات والدعوات',
-    description: 'إدارة حسابات المعلمين والطلاب وإصدار دعوات المعلمين',
-  },
-  {
-    key: 'view_audit',
-    label: 'عرض سجل التدقيق',
-    description: 'الاطلاع على سجل العمليات الإدارية والتدقيق الأمني',
-  },
-  {
-    key: 'manage_settings',
-    label: 'إدارة إعدادات المنصة',
-    description: 'تحديث إعدادات الأكاديمية وحصة البث وأدوات الصيانة',
-  },
-];
+export interface ProfileRecord {
+  id: string;
+  email: string;
+  full_name: string;
+  phone: string;
+  age_group: string;
+  learning_level: string;
+  role: UserRole;
+  account_status: AccountStatus;
+  specialization: string;
+  bio: string;
+  availability: string[];
+  approved_by: string | null;
+  approved_at: string | null;
+  rejection_reason: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TeacherStudentRelationship {
+  id: string;
+  teacher_id: string;
+  student_id: string;
+  status: 'active' | 'paused' | 'ended';
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TeacherInvitationRecord {
+  id: string;
+  email: string;
+  invited_name: string;
+  invited_by: string | null;
+  status: 'pending' | 'accepted' | 'revoked' | 'expired';
+  expires_at: string;
+  used_at: string | null;
+  used_by: string | null;
+  created_at: string;
+}
+
+export interface StudentApprovalLog {
+  id: string;
+  student_id: string;
+  decided_by: string | null;
+  previous_status: AccountStatus;
+  new_status: AccountStatus;
+  note: string;
+  created_at: string;
+}
 
 export interface Course {
   id: CourseId;
@@ -112,6 +100,98 @@ export interface Course {
   }[];
 }
 
+export interface CourseRestrictedMaterial {
+  id: string;
+  course_id: CourseId;
+  title: string;
+  lesson_order: number;
+  material_type: CourseMaterialKind;
+  summary: string;
+  content_url: string;
+  storage_path: string;
+  published: boolean;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface StudentEnrollment {
+  id: string;
+  student_id: string;
+  course_id: CourseId;
+  teacher_id: string | null;
+  preferred_time: string;
+  preferred_days: string[];
+  level_note: string;
+  status: 'pending' | 'approved' | 'rejected' | 'suspended' | 'completed';
+  total_lessons: number;
+  remaining_lessons: number;
+  price_egp: number;
+  payment_status: 'unpaid' | 'partially_paid' | 'paid';
+  admin_note: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CourseAccessGrant {
+  id: string;
+  student_id: string;
+  course_id: CourseId;
+  enrollment_id: string | null;
+  access_status: 'active' | 'suspended' | 'expired';
+  granted_by: string | null;
+  granted_at: string;
+  expires_at: string | null;
+}
+
+export interface ManualPayment {
+  id: string;
+  enrollment_id: string;
+  student_id: string;
+  amount_egp: number;
+  currency: string;
+  payment_method: string;
+  reference_note: string;
+  recorded_by: string | null;
+  paid_at: string;
+  created_at: string;
+}
+
+export interface ContactInquiry {
+  id: string;
+  sender_name: string;
+  sender_email: string;
+  sender_phone: string;
+  subject: string;
+  message: string;
+  status: 'new' | 'read' | 'replied' | 'archived';
+  handled_by: string | null;
+  reply_note: string;
+  created_at: string;
+}
+
+export interface AcademyNotification {
+  id: string;
+  user_id: string;
+  title: string;
+  body: string;
+  type: string;
+  is_read: boolean;
+  link_route: string;
+  created_at: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actor_id: string | null;
+  action: string;
+  target_type: string;
+  target_id: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
 export interface JourneyStep {
   stepNumber: string;
   title: string;
@@ -125,150 +205,6 @@ export interface RoleJourney {
   roleTitle: string;
   summary: string;
   steps: JourneyStep[];
-}
-
-export interface UserProfileRecord {
-  uid: string;
-  name: string;
-  username?: string;
-  email?: string;
-  role: UserRole;
-  active: boolean;
-  mustChangePassword: boolean;
-  permissions: AdminPermission[];
-  accountStatus: AccountStatus;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-export interface UserPrivateInfoRecord {
-  uid: string;
-  email: string;
-  phone: string;
-  username?: string;
-  ageGroup?: string;
-  learningLevel?: string;
-}
-
-export type EnrollmentStatus =
-  | 'pending_review'
-  | 'approved_assigned'
-  | 'suspended'
-  | 'rejected'
-  | 'completed';
-
-export type PaymentStatus = 'unpaid' | 'paid_manual';
-
-export interface StudentEnrollment {
-  id: string;
-  studentId: string;
-  studentName: string;
-  studentEmail: string;
-  studentPhone: string;
-  ageGroup: string;
-  courseId: CourseId;
-  currentLevel: string;
-  preferredSchedule: string;
-  notes: string;
-  status: EnrollmentStatus;
-  assignedTeacherId?: string;
-  assignedTeacherName?: string;
-  totalLessonsAllocated: number;
-  lessonsCompleted: number;
-  remainingLessons: number;
-  paymentStatus: PaymentStatus;
-  accessActive?: boolean;
-  subscriptionStartAt?: string;
-  subscriptionExpiresAt?: string;
-  firstLessonDate?: string;
-  firstLessonTime?: string;
-  createdAt: string;
-  updatedAt?: string;
-}
-
-export type TeacherApplicationStatus =
-  | 'pending_interview'
-  | 'interview_scheduled'
-  | 'approved'
-  | 'rejected';
-
-export interface TeacherApplication {
-  id: string;
-  uid: string;
-  fullName: string;
-  email: string;
-  phone: string;
-  qualifications: string;
-  experienceSummary: string;
-  specialties: CourseId[];
-  weeklyHours: string;
-  recitationNote: string;
-  availabilityWindows: string[];
-  status: TeacherApplicationStatus;
-  interviewDate?: string;
-  createdAt: string;
-  updatedAt?: string;
-}
-
-export type CourseAccessStatus = 'active' | 'suspended' | 'expired';
-
-export interface CourseAccessGrant {
-  id: string;
-  studentId: string;
-  courseId: CourseId;
-  enrollmentId: string;
-  assignedTeacherId?: string;
-  assignedTeacherName?: string;
-  status: CourseAccessStatus;
-  paymentStatus: PaymentStatus;
-  totalLessonsAllocated: number;
-  lessonsCompleted: number;
-  remainingLessons: number;
-  startsAt?: string;
-  expiresAt?: string;
-  updatedByUid: string;
-  updatedAt?: string;
-}
-
-export type CourseMaterialKind = 'lesson_guide' | 'audio_drill' | 'assignment' | 'quran_track';
-
-export interface CourseRestrictedMaterial {
-  id: string;
-  courseId: CourseId;
-  title: string;
-  lessonOrder: number;
-  materialType: CourseMaterialKind;
-  summary: string;
-  resourceUrl?: string;
-  quranSurahNumber?: number;
-  quranFromAyah?: number;
-  quranToAyah?: number;
-  published: boolean;
-  updatedByUid: string;
-  updatedAt?: string;
-}
-
-export type AcademyNotificationType =
-  | 'teacher_application'
-  | 'enrollment_request'
-  | 'teacher_approved'
-  | 'teacher_rejected'
-  | 'enrollment_approved'
-  | 'payment_verified'
-  | 'system';
-
-export interface AcademyNotification {
-  id: string;
-  recipientRole: UserRole;
-  recipientUid: string;
-  type: AcademyNotificationType;
-  title: string;
-  message: string;
-  relatedCollection: string;
-  relatedId: string;
-  actorUid: string;
-  read: boolean;
-  createdAt: string;
 }
 
 export type LessonType = 'one_to_one' | 'group';
@@ -305,7 +241,7 @@ export interface LessonSession {
 export interface LessonParticipant {
   uid: string;
   displayName: string;
-  role: 'student' | 'teacher' | 'admin' | 'super_admin';
+  role: 'student' | 'teacher';
   state: 'waiting' | 'in_room' | 'left';
   audioEnabled: boolean;
   videoEnabled: boolean;
@@ -344,7 +280,7 @@ export interface AgoraTokenResponse {
   channelName: string;
   rtcAccount: string;
   lessonType: LessonType;
-  roleInLesson: 'teacher' | 'student' | 'admin' | 'super_admin';
+  roleInLesson: 'teacher' | 'student';
   expiresAt: string;
   usage: {
     monthKey: string;
@@ -357,44 +293,6 @@ export interface AgoraTokenResponse {
     usagePercent: number;
     sessionsCount: number;
   };
-}
-
-export type ManualPaymentMethod = 'cash' | 'bank_transfer' | 'vodafone_cash' | 'instapay';
-
-export interface ManualPayment {
-  id: string;
-  enrollmentId: string;
-  studentId: string;
-  studentName: string;
-  courseId: CourseId;
-  amountEgp: number;
-  paymentMethod: ManualPaymentMethod;
-  referenceNote?: string;
-  recordedByUid: string;
-  recordedByEmail: string;
-  createdAt: string;
-}
-
-export interface AuditLogEntry {
-  id: string;
-  actorUid: string;
-  actorEmail: string;
-  actionType: string;
-  targetCollection: string;
-  targetId: string;
-  summary: string;
-  createdAt: string;
-}
-
-export interface ContactInquiry {
-  id: string;
-  senderUid: string;
-  name: string;
-  contactInfo: string;
-  topic: string;
-  message: string;
-  createdAt: string;
-  replied: boolean;
 }
 
 export interface FaqItem {
@@ -499,133 +397,4 @@ export interface Surah {
   ayahCount: number;
   summary: string;
   ayahs: Ayah[];
-}
-
-export interface AuthSession {
-  uid: string;
-  username?: string;
-  role: UserRole;
-  name: string;
-  email: string;
-  emailVerified: boolean;
-  active: boolean;
-  mustChangePassword: boolean;
-  permissions: AdminPermission[];
-  accountStatus: AccountStatus;
-  isSuperAdmin?: boolean;
-}
-
-export interface ManagedAccountRecord {
-  uid: string;
-  username?: string;
-  name: string;
-  email: string;
-  phone: string;
-  role: UserRole;
-  active: boolean;
-  mustChangePassword: boolean;
-  permissions: AdminPermission[];
-  accountStatus: AccountStatus;
-  emailVerified: boolean;
-  disabled: boolean;
-  isSuperAdmin?: boolean;
-  createdAt?: string;
-  updatedAt?: string;
-  teacherProfile?: {
-    qualifications: string;
-    experienceSummary: string;
-    specialties: CourseId[];
-    weeklyHours: string;
-    availabilityWindows: string[];
-    recitationNote: string;
-    status: TeacherApplicationStatus;
-  } | null;
-}
-
-export interface CreateManagedAccountPayload {
-  username?: string;
-  fullName: string;
-  email?: string;
-  password?: string;
-  confirmPassword?: string;
-  role: 'teacher' | 'admin';
-  provisioningMode?: 'direct_password' | 'setup_link';
-  permissions?: AdminPermission[];
-  mustChangePassword?: boolean;
-  requiresApproval?: boolean;
-  phone?: string;
-  qualifications?: string;
-  specialties?: CourseId[];
-  experienceSummary?: string;
-  weeklyHours?: string;
-  availabilityWindows?: string[];
-  recitationNote?: string;
-}
-
-export interface CreateManagedAccountResult {
-  account: ManagedAccountRecord;
-  passwordSetupLink?: string;
-}
-
-export interface UpdateManagedAccountPayload {
-  accountStatus?: AccountStatus;
-  active?: boolean;
-  role?: UserRole;
-  permissions?: AdminPermission[];
-  mustChangePassword?: boolean;
-  username?: string;
-  email?: string;
-  name?: string;
-  fullName?: string;
-  phone?: string;
-  qualifications?: string;
-  specialties?: CourseId[];
-  experienceSummary?: string;
-  weeklyHours?: string;
-  availabilityWindows?: string[];
-  recitationNote?: string;
-  teacherStatus?: TeacherApplicationStatus;
-}
-
-export type InvitationStatus = 'pending' | 'accepted' | 'revoked' | 'expired';
-
-export interface InvitationRecord {
-  id: string;
-  email: string;
-  fullName: string;
-  role: 'teacher' | 'admin';
-  permissions?: AdminPermission[];
-  status: InvitationStatus;
-  createdByUid: string;
-  createdByEmail: string;
-  createdAt?: string;
-  expiresAt?: string;
-  acceptedAt?: string;
-  acceptedByUid?: string;
-  revokedAt?: string;
-}
-
-export interface CreateInvitationPayload {
-  email: string;
-  fullName: string;
-  role: 'teacher' | 'admin';
-  permissions?: AdminPermission[];
-  expiresInHours?: number;
-  phone?: string;
-  qualifications?: string;
-  specialties?: CourseId[];
-}
-
-export interface CreateInvitationResponse {
-  invitation: InvitationRecord;
-  activationUrl: string;
-}
-
-export interface VerifiedInvitationInfo {
-  valid: boolean;
-  email: string;
-  fullName: string;
-  role: 'teacher' | 'admin';
-  permissions?: AdminPermission[];
-  expiresAt: string;
 }

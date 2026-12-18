@@ -139,7 +139,7 @@ export const QuranReaderPage: React.FC = () => {
     void fetchDataset();
   }, [fetchDataset]);
 
-  // Sync saved preferences once when loaded from Firestore
+  // Sync saved preferences once when loaded from local storage
   useEffect(() => {
     if (!initializedFromSavedRef.current && quranState.lastSurah) {
       setSelectedSurahNum(quranState.lastSurah);

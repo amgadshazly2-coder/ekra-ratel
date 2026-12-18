@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { ArrowRight, BookOpen, Check, Clock, FileText, Lock, Unlock, Users } from 'lucide-react';
+import { ArrowRight, BookOpen, Check, Clock, Users } from 'lucide-react';
 import { COURSES } from '../data/academyData';
-import { isCourseAccessCurrentlyValid, useAcademy } from '../context/AcademyContext';
+import { useAcademy } from '../context/AcademyContext';
 import { ResilientImage, RubElHizbIcon } from '../components/GeometricOrnament';
-import { Course, CourseMaterialKind } from '../types/academy';
+import { Course } from '../types/academy';
 
 export const CoursesPage: React.FC = () => {
   const { navigate, openEnrollmentDrawer } = useAcademy();
@@ -170,40 +170,20 @@ export const CoursesPage: React.FC = () => {
   );
 };
 
-const MATERIAL_KIND_LABELS: Record<CourseMaterialKind, string> = {
-  lesson_guide: 'دليل الحصة والمنهج',
-  audio_drill: 'تدريب وتوجيه صوتي',
-  assignment: 'واجب وتدريب عملي',
-  quran_track: 'ورد ومقاطع قرآنية',
-};
-
 export const CourseDetailPage: React.FC = () => {
   const {
     selectedCourseId,
     navigate,
-    focusHomepageLogin,
     openEnrollmentDrawer,
-    auth,
-    myTeacherApp,
-    courseAccessGrants,
+    isApprovedTeacher,
+    courseAccess,
     courseMaterials,
   } = useAcademy();
   const course = COURSES.find((c) => c.id === selectedCourseId) ?? COURSES[0];
-
-  const isAdmin = auth?.role === 'super_admin' || auth?.role === 'admin';
-  const isEntitledTeacher =
-    auth?.role === 'teacher' &&
-    auth?.accountStatus === 'approved' &&
-    myTeacherApp?.status === 'approved' &&
-    Array.isArray(myTeacherApp.specialties) &&
-    myTeacherApp.specialties.includes(course.id);
-  const myGrant = courseAccessGrants.find((g) => g.courseId === course.id);
-  const isEntitledStudent =
-    auth?.role === 'student' &&
-    auth?.accountStatus === 'approved' &&
-    isCourseAccessCurrentlyValid(myGrant);
-  const hasProtectedAccess = Boolean(isAdmin || isEntitledTeacher || isEntitledStudent);
-  const materials = courseMaterials[course.id] ?? [];
+  const canViewMaterials =
+    isApprovedTeacher ||
+    courseAccess.some((a) => a.course_id === course.id && a.access_status === 'active');
+  const visibleMaterials = courseMaterials.filter((m) => m.course_id === course.id);
 
   return (
     <div className="py-12 sm:py-16">
@@ -315,112 +295,33 @@ export const CourseDetailPage: React.FC = () => {
                 <span>ماذا يحدث بعد إرسال طلبك؟</span>
               </div>
               <p className="text-sm leading-6 text-[#4B5851]">
-                تراجع الإدارة طلبك، وبعد تأكيد السداد اليدوي وإسناد المعلم يُفعَّل حسابك ومحتوى هذه الدورة وحصصها المباشرة في لوحة الطالب.
+                تراجع الإدارة طلبك، وتتواصل معك مباشرة لتحديد مستوى القراءة وموعد الحصة التقييمية الأولى مع المعلم المختص.
               </p>
+            </div>
+
+            <div className="bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 space-y-3">
+              <h3 className="font-display text-xl font-bold text-[#0D4A38]">المواد التعليمية المحمية</h3>
+              {canViewMaterials ? (
+                visibleMaterials.length === 0 ? (
+                  <p className="text-xs text-[#4B5851]">لم تُرفع مواد تعليمية لهذه الدورة بعد.</p>
+                ) : (
+                  <ul className="space-y-2 text-xs">
+                    {visibleMaterials.map((mat) => (
+                      <li key={mat.id} className="p-3 rounded-lg bg-[#FAF7F0] border border-[#E2D9C5]">
+                        <p className="font-bold text-[#18201C]">{mat.title}</p>
+                        {mat.summary && <p className="text-[#4B5851] mt-0.5">{mat.summary}</p>}
+                      </li>
+                    ))}
+                  </ul>
+                )
+              ) : (
+                <p className="text-xs leading-6 text-[#4B5851]">
+                  المحتوى والمذكرات الصوتية محمية ومتاحة فقط للطلاب المعتمدين والمشتركين في هذه الدورة.
+                </p>
+              )}
             </div>
           </div>
         </div>
-
-        {/* Protected Course Materials (Strict Per-Course Isolation) */}
-        <section className="bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-6 sm:p-8 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E2D9C5]">
-            <div className="flex items-center gap-2.5">
-              {hasProtectedAccess ? (
-                <Unlock className="w-5 h-5 text-[#0D4A38]" />
-              ) : (
-                <Lock className="w-5 h-5 text-[#B88E44]" />
-              )}
-              <div>
-                <h2 className="font-display text-2xl font-bold text-[#18201C]">
-                  المواد التعليمية المحمية للدورة
-                </h2>
-                <p className="text-xs text-[#4B5851]">
-                  محتوى خاص بدورة «{course.title}» فقط ولا يُتاح إلا للمشتركين المفعَّلين في هذه الدورة
-                </p>
-              </div>
-            </div>
-
-            {hasProtectedAccess && myGrant && (
-              <span className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-[#EEF5F1] text-[#0D4A38] border border-[#0D4A38]/30 tabular-nums self-start sm:self-center">
-                اشتراك مفعّل · المتبقي {myGrant.remainingLessons} حصص
-                {myGrant.expiresAt ? ` · حتى ${myGrant.expiresAt}` : ''}
-              </span>
-            )}
-          </div>
-
-          {!hasProtectedAccess ? (
-            <div className="p-6 bg-[#FAF7F0] border border-[#E2D9C5] rounded-xl text-center space-y-3">
-              <Lock className="w-8 h-8 text-[#B88E44] mx-auto" />
-              <p className="text-sm font-bold text-[#18201C]">
-                {!auth
-                  ? `المحتوى مغلق — سجّل الدخول واشترك في دورة «${course.title}» للوصول`
-                  : auth.role === 'teacher'
-                  ? 'هذه المواد متاحة فقط للمعلمين المعتمدين في تخصص هذه الدورة'
-                  : auth.accountStatus !== 'approved'
-                  ? 'حسابك قيد مراجعة الإدارة — يُفتح المحتوى بعد اعتماد الحساب وتفعيل اشتراك هذه الدورة'
-                  : myGrant?.status === 'suspended'
-                  ? 'تم إيقاف اشتراكك في هذه الدورة مؤقتاً من قِبل الإدارة'
-                  : myGrant?.status === 'expired'
-                  ? 'انتهت صلاحية اشتراكك في هذه الدورة — تواصل مع الإدارة للتجديد'
-                  : myGrant && myGrant.remainingLessons <= 0
-                  ? 'انتهى رصيد الحصص المتاح لهذه الدورة — يرجى تجديد الاشتراك اليدوي'
-                  : `الاشتراك في دورة أخرى لا يفتح هذا المحتوى — يلزم اشتراك مفعّل في دورة «${course.title}»`}
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => openEnrollmentDrawer(course.id)}
-                  className="px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-xs font-semibold rounded-lg hover:bg-[#083628] cursor-pointer"
-                >
-                  تقديم طلب التحاق بهذه الدورة
-                </button>
-                {!auth && (
-                  <button
-                    type="button"
-                    onClick={focusHomepageLogin}
-                    className="px-5 py-2.5 border border-[#E2D9C5] bg-[#FFFDF9] text-[#18201C] text-xs font-medium rounded-lg hover:bg-[#F3EDE0] cursor-pointer"
-                  >
-                    تسجيل الدخول
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : materials.length === 0 ? (
-            <p className="text-sm text-[#4B5851] py-4">
-              لم تنشر الإدارة أو المعلم مواد إضافية لهذه الدورة بعد. يمكنك متابعة دروسك المباشرة من لوحة التحكم.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {materials.map((mat) => (
-                <div
-                  key={mat.id}
-                  className="p-5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-xl space-y-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#B88E44]">
-                      <FileText className="w-3.5 h-3.5" />
-                      <span>
-                        الدرس {mat.lessonOrder} · {MATERIAL_KIND_LABELS[mat.materialType]}
-                      </span>
-                    </span>
-                  </div>
-                  <h3 className="text-base font-bold text-[#0D4A38]">{mat.title}</h3>
-                  <p className="text-sm leading-7 text-[#4B5851]">{mat.summary}</p>
-                  {mat.resourceUrl && /^https:\/\//i.test(mat.resourceUrl) && (
-                    <a
-                      href={mat.resourceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-block text-xs font-semibold text-[#0D4A38] underline"
-                    >
-                      فتح المرفق التعليمي
-                    </a>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
       </div>
     </div>
   );

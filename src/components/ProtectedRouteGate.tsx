@@ -1,176 +1,71 @@
-import React, { useState } from 'react';
-import {
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Lock,
-  LogOut,
-  MailCheck,
-  RefreshCw,
-  ShieldAlert,
-} from 'lucide-react';
+import React from 'react';
+import { Clock, Loader2, LogOut, RefreshCw, ShieldAlert, XCircle } from 'lucide-react';
 import { useAcademy } from '../context/AcademyContext';
+import { resolveRouteGuardDecision } from '../lib/supabase';
 import { UserRole } from '../types/academy';
-import { getFriendlyErrorMessage } from '../lib/firebase';
 
 interface ProtectedRouteGateProps {
-  allowedRoles: UserRole[];
+  requiredRole: UserRole;
   children: React.ReactNode;
 }
 
 export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
-  allowedRoles,
+  requiredRole,
   children,
 }) => {
   const {
-    authReady,
-    firebaseUser,
-    auth,
+    authLoading,
+    accessToken,
+    profile,
+    profileError,
+    signOut,
+    focusLoginCard,
     navigate,
-    focusHomepageLogin,
-    signInWithGoogle,
-    resendVerificationEmail,
-    refreshAuthUser,
-    completeMandatoryPasswordChange,
-    logout,
+    refreshSessionData,
   } = useAcademy();
 
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
+  const decision = resolveRouteGuardDecision({
+    authLoading,
+    sessionActive: Boolean(accessToken),
+    profileError,
+    profile,
+    requiredRole,
+  });
 
-  // Mandatory password change state
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPasswords, setShowPasswords] = useState(false);
-  const [pwError, setPwError] = useState('');
-  const [pwSuccess, setPwSuccess] = useState('');
-  const [changingPw, setChangingPw] = useState(false);
-
-  if (!authReady) {
+  if (decision.state === 'loading') {
     return (
-      <div className="py-20 text-center text-sm text-[#4B5851]">
-        جاري التحقق من جلسة الدخول الآمنة...
+      <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 px-4 py-16">
+        <Loader2 className="w-8 h-8 animate-spin text-[#0D4A38]" />
+        <p className="text-sm text-[#4B5851]">جارٍ التحقق من جلسة الدخول والصلاحيات...</p>
       </div>
     );
   }
 
-  if (!firebaseUser || !auth) {
+  if (decision.state === 'profile_error') {
     return (
-      <div className="py-16 px-5">
-        <div className="max-w-lg mx-auto bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-8 text-center space-y-5">
-          <Lock className="w-10 h-10 text-[#0D4A38] mx-auto" />
-          <h1 className="font-display text-3xl font-bold text-[#18201C]">
-            يتطلب هذا القسم تسجيل الدخول
-          </h1>
-          <p className="text-sm leading-7 text-[#4B5851]">
-            لحماية بيانات الطلاب والمعلمين وسجلات الحصص، يرجى تسجيل الدخول بحسابك المصرح به أولاً.
-          </p>
-          {notice && <p className="text-xs font-medium text-[#8F2D2D] leading-6">{notice}</p>}
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                setNotice('');
-                try {
-                  await signInWithGoogle();
-                } catch (err) {
-                  setNotice(getFriendlyErrorMessage(err, 'تعذر تسجيل الدخول عبر Google.'));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              className="px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] disabled:opacity-60 cursor-pointer"
-            >
-              {busy ? 'جاري الدخول...' : 'تسجيل الدخول عبر Google'}
-            </button>
-            <button
-              type="button"
-              onClick={focusHomepageLogin}
-              className="px-5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] text-[#18201C] text-sm font-medium rounded-lg hover:bg-[#F3EDE0] cursor-pointer"
-            >
-              تسجيل الدخول عبر الصفحة الرئيسية
-            </button>
-          </div>
+      <div className="max-w-lg mx-auto px-5 py-20 text-center space-y-5">
+        <div className="w-16 h-16 rounded-2xl bg-[#FDF0F0] border border-[#E5B8B8] flex items-center justify-center mx-auto text-[#A33333]">
+          <ShieldAlert className="w-8 h-8" />
         </div>
-      </div>
-    );
-  }
-
-  if (!firebaseUser.emailVerified) {
-    return (
-      <div className="py-16 px-5">
-        <div className="max-w-lg mx-auto bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-8 text-center space-y-5">
-          <MailCheck className="w-10 h-10 text-[#B88E44] mx-auto" />
-          <h1 className="font-display text-3xl font-bold text-[#18201C]">
-            تفعيل البريد الإلكتروني مطلوب
-          </h1>
-          <p className="text-sm leading-7 text-[#4B5851]">
-            أرسلنا رابط التفعيل إلى بريدك <strong className="text-[#18201C]">{firebaseUser.email}</strong>. يرجى فتح الرابط لتفعيل صلاحيات الكتابة والقراءة في قاعدة البيانات.
-          </p>
-          {notice && <p className="text-xs font-medium text-[#0D4A38]">{notice}</p>}
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                try {
-                  await refreshAuthUser();
-                  setNotice('تم تحديث حالة الحساب.');
-                } catch (err) {
-                  setNotice(getFriendlyErrorMessage(err, 'تعذر تحديث حالة الحساب.'));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
-            >
-              <RefreshCw className="w-4 h-4" />
-              <span>تم التفعيل، تحديث الآن</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                try {
-                  await resendVerificationEmail();
-                  setNotice('أُعيد إرسال رابط التفعيل إلى بريدك.');
-                } catch (err) {
-                  setNotice(getFriendlyErrorMessage(err, 'تعذر إعادة إرسال رابط التفعيل.'));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              className="px-4 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] text-sm font-medium rounded-lg hover:bg-[#F3EDE0] cursor-pointer"
-            >
-              إعادة إرسال الرابط
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (!auth.active || auth.accountStatus === 'suspended') {
-    return (
-      <div className="py-16 px-5">
-        <div className="max-w-lg mx-auto bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-8 text-center space-y-4">
-          <ShieldAlert className="w-10 h-10 text-[#8F2D2D] mx-auto" />
-          <h1 className="font-display text-2xl font-bold text-[#18201C]">الحساب موقوف مؤقتاً</h1>
-          <p className="text-sm text-[#4B5851] leading-7">
-            تم تعطيل هذا الحساب من قِبل الإدارة. يرجى التواصل مع إدارة الأكاديمية لمراجعة حالة حسابك.
-          </p>
+        <h1 className="font-display text-3xl font-bold text-[#7A2020]">
+          تعذر تحميل بيانات الحساب
+        </h1>
+        <p className="text-sm leading-7 text-[#4B5851]">{decision.message}</p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
           <button
             type="button"
-            onClick={() => void logout()}
-            className="inline-flex items-center gap-2 px-4 py-2 border border-[#E2D9C5] text-xs font-semibold text-[#8F2D2D] rounded-lg hover:bg-[#FAF7F0] cursor-pointer"
+            onClick={() => void refreshSessionData()}
+            className="inline-flex items-center gap-2 px-6 py-2.5 rounded-lg bg-[#0D4A38] text-[#FAF7F0] text-sm font-semibold hover:bg-[#083628] cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <RefreshCw className="w-4 h-4" />
+            <span>إعادة المحاولة</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            className="inline-flex items-center gap-2 px-6 py-2.5 rounded-lg border border-[#E2D9C5] bg-[#FFFDF9] text-[#18201C] text-sm font-medium hover:bg-[#F3EDE0] cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
             <span>تسجيل الخروج</span>
           </button>
         </div>
@@ -178,190 +73,151 @@ export const ProtectedRouteGate: React.FC<ProtectedRouteGateProps> = ({
     );
   }
 
-  if (auth.mustChangePassword) {
-    const handleMandatoryChange = async (e: React.FormEvent) => {
-      e.preventDefault();
-      setPwError('');
-      setPwSuccess('');
-
-      if (!currentPassword) {
-        setPwError('يرجى إدخال كلمة المرور الحالية / المؤقتة.');
-        return;
-      }
-      if (newPassword.length < 8 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
-        setPwError('كلمة المرور الجديدة يجب أن لا تقل عن 8 أحرف وأن تحتوي على حروف وأرقام.');
-        return;
-      }
-      if (newPassword === currentPassword) {
-        setPwError('يجب اختيار كلمة مرور جديدة تختلف عن كلمة المرور المؤقتة.');
-        return;
-      }
-      if (newPassword !== confirmPassword) {
-        setPwError('كلمة المرور الجديدة وتأكيدها غير متطابقتين.');
-        return;
-      }
-
-      setChangingPw(true);
-      try {
-        await completeMandatoryPasswordChange(currentPassword, newPassword);
-        setPwSuccess('تم تحديث كلمة المرور وتفعيل الجلسة الدائمة بنجاح.');
-        setCurrentPassword('');
-        setNewPassword('');
-        setConfirmPassword('');
-      } catch (err) {
-        setPwError(
-          err instanceof Error ? err.message : 'تعذر تحديث كلمة المرور. تأكد من صحة كلمة المرور الحالية.'
-        );
-      } finally {
-        setChangingPw(false);
-      }
-    };
-
+  if (decision.state === 'unauthenticated' || !profile) {
     return (
-      <div dir="rtl" className="py-12 sm:py-16 px-5">
-        <div className="max-w-lg mx-auto bg-[#FFFDF9] border border-[#B88E44] rounded-2xl p-6 sm:p-8 shadow-sm space-y-6">
-          <div className="space-y-2 border-b border-[#E2D9C5] pb-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#B88E44]">
-              <KeyRound className="w-4 h-4" />
-              <span>إجراء أمني إلزامي قبل الدخول للوحة التحكم</span>
-            </div>
-            <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#18201C]">
-              تغيير كلمة المرور الإلزامي
-            </h1>
-            <p className="text-xs sm:text-sm text-[#4B5851] leading-6">
-              أهلاً بك يا <strong className="text-[#0D4A38]">{auth.name}</strong>. يتطلب حسابك تعيين كلمة مرور شخصية قوية ودائمة قبل استعراض بيانات المنصة.
-            </p>
-          </div>
-
-          {pwError && (
-            <div className="p-3.5 bg-[#FDF0F0] border border-[#8F2D2D] rounded-xl text-xs sm:text-sm text-[#8F2D2D] font-medium">
-              {pwError}
-            </div>
-          )}
-
-          {pwSuccess && (
-            <div className="p-3.5 bg-[#EEF5F1] border border-[#0D4A38]/40 rounded-xl flex items-center gap-2 text-xs sm:text-sm text-[#0D4A38] font-medium">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{pwSuccess}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleMandatoryChange} className="space-y-4">
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="block text-xs font-medium text-[#18201C]">
-                  كلمة المرور الحالية / المؤقتة *
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setShowPasswords((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[11px] text-[#0D4A38] cursor-pointer"
-                >
-                  {showPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  <span>{showPasswords ? 'إخفاء' : 'إظهار'}</span>
-                </button>
-              </div>
-              <input
-                type={showPasswords ? 'text' : 'password'}
-                required
-                dir="ltr"
-                autoComplete="current-password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="أدخل كلمة المرور التي سجّلت الدخول بها"
-                className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left focus:outline-none focus:border-[#0D4A38]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-[#18201C] mb-1.5">
-                كلمة المرور الجديدة (8 أحرف تشمل حروفاً وأرقاماً) *
-              </label>
-              <input
-                type={showPasswords ? 'text' : 'password'}
-                required
-                minLength={8}
-                dir="ltr"
-                autoComplete="new-password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="مثال: StrongPass2026"
-                className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left focus:outline-none focus:border-[#0D4A38]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-[#18201C] mb-1.5">
-                تأكيد كلمة المرور الجديدة *
-              </label>
-              <input
-                type={showPasswords ? 'text' : 'password'}
-                required
-                minLength={8}
-                dir="ltr"
-                autoComplete="new-password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="أعد إدخال كلمة المرور الجديدة"
-                className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left focus:outline-none focus:border-[#0D4A38]"
-              />
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-3 pt-1">
-              <button
-                type="submit"
-                disabled={changingPw}
-                className="flex-1 py-3 px-4 bg-[#0D4A38] text-[#FAF7F0] text-sm font-semibold rounded-lg hover:bg-[#083628] disabled:opacity-60 cursor-pointer"
-              >
-                {changingPw ? 'جاري التحديث...' : 'حفظ كلمة المرور الجديدة والدخول'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void logout()}
-                className="py-3 px-4 border border-[#E2D9C5] text-xs font-semibold text-[#8F2D2D] rounded-lg hover:bg-[#FAF7F0] cursor-pointer"
-              >
-                تسجيل الخروج
-              </button>
-            </div>
-          </form>
+      <div className="max-w-lg mx-auto px-5 py-20 text-center space-y-5">
+        <div className="w-16 h-16 rounded-2xl bg-[#F3EDE0] border border-[#DFC99B] flex items-center justify-center mx-auto text-[#0D4A38]">
+          <ShieldAlert className="w-8 h-8" />
+        </div>
+        <h1 className="font-display text-3xl font-bold text-[#0D4A38]">
+          تسجيل الدخول مطلوب
+        </h1>
+        <p className="text-sm leading-7 text-[#4B5851]">
+          يرجى تسجيل الدخول بحسابك المعتمد للوصول إلى هذه الصفحة.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <button
+            type="button"
+            onClick={focusLoginCard}
+            className="px-6 py-2.5 rounded-lg bg-[#0D4A38] text-[#FAF7F0] text-sm font-semibold hover:bg-[#083628] cursor-pointer"
+          >
+            الانتقال إلى تسجيل الدخول
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('register')}
+            className="px-6 py-2.5 rounded-lg border border-[#E2D9C5] bg-[#FFFDF9] text-[#18201C] text-sm font-medium hover:bg-[#F3EDE0] cursor-pointer"
+          >
+            تسجيل طالب جديد
+          </button>
         </div>
       </div>
     );
   }
 
-  if (!allowedRoles.includes(auth.role)) {
-    const ownDashboard =
-      auth.role === 'super_admin' || auth.role === 'admin'
-        ? 'admin-dashboard'
-        : auth.role === 'teacher'
-        ? 'teacher-dashboard'
-        : 'student-dashboard';
-    const roleTitle =
-      auth.role === 'super_admin'
-        ? 'المدير العام'
-        : auth.role === 'admin'
-        ? 'مدير'
-        : auth.role === 'teacher'
-        ? 'معلم'
-        : 'طالب';
+  // Account status enforcement (pending / rejected / suspended)
+  if (decision.state === 'pending') {
     return (
-      <div className="py-16 px-5">
-        <div className="max-w-lg mx-auto bg-[#FFFDF9] border border-[#E2D9C5] rounded-2xl p-8 text-center space-y-4">
-          <ShieldAlert className="w-10 h-10 text-[#B88E44] mx-auto" />
-          <h1 className="font-display text-2xl font-bold text-[#18201C]">
-            لا تملك صلاحية الوصول إلى هذه اللوحة
+      <div className="max-w-xl mx-auto px-5 py-16">
+        <div className="bg-[#FFFDF9] border border-[#DFC99B] rounded-2xl p-8 text-center space-y-4 shadow-sm">
+          <div className="w-16 h-16 rounded-full bg-[#FBF1DC] border border-[#DFC99B] flex items-center justify-center mx-auto text-[#B88E44]">
+            <Clock className="w-8 h-8" />
+          </div>
+          <h1 className="font-display text-3xl font-bold text-[#0D4A38]">
+            حسابك قيد المراجعة
           </h1>
-          <p className="text-sm text-[#4B5851] leading-7">
-            تم تسجيل دخولك بصفة <strong className="text-[#0D4A38]">{roleTitle}</strong>. يمكنك الانتقال إلى لوحتك المخصصة أدناه.
+          <p className="text-sm leading-7 text-[#4B5851]">
+            {decision.role === 'teacher'
+              ? 'حساب المدرس قيد المراجعة حالياً، وسيتم تفعيله بعد اعتماد إدارة الأكاديمية.'
+              : 'تم إنشاء حسابك بنجاح. حسابك الآن قيد المراجعة، وسيتم تفعيل حسابك بعد موافقة المدرس.'}
           </p>
-          <button
-            type="button"
-            onClick={() => navigate(ownDashboard)}
-            className="px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
-          >
-            الانتقال إلى لوحتي
-          </button>
+          <div className="bg-[#FAF7F0] border border-[#E2D9C5] rounded-xl p-4 text-right text-xs text-[#4B5851] space-y-1">
+            <p>
+              <strong className="text-[#18201C]">الاسم:</strong> {profile.full_name}
+            </p>
+            <p>
+              <strong className="text-[#18201C]">البريد الإلكتروني:</strong> {profile.email}
+            </p>
+            <p>
+              <strong className="text-[#18201C]">الحالة الحالية:</strong> قيد المراجعة (pending)
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => void refreshSessionData()}
+              className="px-5 py-2.5 rounded-lg bg-[#0D4A38] text-[#FAF7F0] text-sm font-semibold hover:bg-[#083628] cursor-pointer"
+            >
+              التحقق من حالة التفعيل
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-[#E2D9C5] bg-white text-[#18201C] text-sm font-medium hover:bg-[#F3EDE0] cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>تسجيل الخروج</span>
+            </button>
+          </div>
         </div>
+      </div>
+    );
+  }
+
+  if (decision.state === 'rejected' || decision.state === 'suspended') {
+    const isRejected = decision.state === 'rejected';
+    return (
+      <div className="max-w-xl mx-auto px-5 py-16">
+        <div className="bg-[#FFFDF9] border border-[#E5B8B8] rounded-2xl p-8 text-center space-y-4 shadow-sm">
+          <div className="w-16 h-16 rounded-full bg-[#FDF0F0] border border-[#E5B8B8] flex items-center justify-center mx-auto text-[#A33333]">
+            <XCircle className="w-8 h-8" />
+          </div>
+          <h1 className="font-display text-3xl font-bold text-[#7A2020]">
+            {isRejected ? 'لم تتم الموافقة على الحساب' : 'تم إيقاف الحساب مؤقتاً'}
+          </h1>
+          <p className="text-sm leading-7 text-[#4B5851]">
+            {isRejected
+              ? 'نعتذر، لم تتم الموافقة على طلب تسجيل هذا الحساب في الوقت الحالي.'
+              : 'تم تعليق صلاحية الدخول لهذا الحساب مؤقتاً من قِبَل إدارة الأكاديمية.'}
+          </p>
+          {profile.rejection_reason && (
+            <div className="bg-[#FDF5F5] border border-[#EED0D0] rounded-xl p-4 text-sm text-[#7A2020]">
+              <strong>ملاحظة المدرس:</strong> {profile.rejection_reason}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => navigate('contact')}
+              className="px-5 py-2.5 rounded-lg bg-[#0D4A38] text-[#FAF7F0] text-sm font-semibold hover:bg-[#083628] cursor-pointer"
+            >
+              تواصل مع الأكاديمية
+            </button>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg border border-[#E2D9C5] bg-white text-[#18201C] text-sm font-medium hover:bg-[#F3EDE0] cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>تسجيل الخروج</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Enforce strict role separation
+  if (decision.state === 'wrong_role') {
+    return (
+      <div className="max-w-lg mx-auto px-5 py-20 text-center space-y-4">
+        <ShieldAlert className="w-12 h-12 text-[#B88E44] mx-auto" />
+        <h1 className="font-display text-2xl font-bold text-[#0D4A38]">
+          غير مصرح بالوصول لهذه اللوحة
+        </h1>
+        <p className="text-sm text-[#4B5851]">
+          هذا القسم مخصص لحسابات{' '}
+          {decision.requiredRole === 'teacher' ? 'المدرسين المعتمدين' : 'الطلاب المعتمدين'} فقط.
+        </p>
+        <button
+          type="button"
+          onClick={() => navigate(decision.correctDashboard)}
+          className="px-6 py-2.5 rounded-lg bg-[#0D4A38] text-[#FAF7F0] text-sm font-semibold hover:bg-[#083628] cursor-pointer"
+        >
+          {decision.actualRole === 'teacher'
+            ? 'الانتقال إلى لوحة المدرس'
+            : 'الانتقال إلى لوحة الطالب'}
+        </button>
       </div>
     );
   }

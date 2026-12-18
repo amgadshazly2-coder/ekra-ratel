@@ -3,7 +3,7 @@ import { useAcademy } from '../context/AcademyContext';
 import { RubElHizbIcon } from './GeometricOrnament';
 
 export const Footer: React.FC = () => {
-  const { navigate, focusHomepageLogin, auth } = useAcademy();
+  const { navigate, openEnrollmentDrawer } = useAcademy();
 
   return (
     <footer className="bg-[#0D4A38] text-[#FAF7F0] border-t border-[#083628]">
@@ -54,35 +54,53 @@ export const Footer: React.FC = () => {
           </div>
 
           <div className="md:col-span-3 space-y-3">
-            <h3 className="font-sans text-sm font-semibold text-[#D4B475]">البوابات ولوحات المتابعة</h3>
+            <h3 className="font-sans text-sm font-semibold text-[#D4B475]">البرامج والالتحاق</h3>
             <ul className="space-y-2.5 text-sm text-[#FAF7F0]/85">
               <li>
-                <button type="button" onClick={focusHomepageLogin} className="hover:text-[#D4B475] cursor-pointer">
-                  نموذج الدخول بالصفحة الرئيسية
+                <button
+                  type="button"
+                  onClick={() => navigate('course-detail', 'noor-albayan')}
+                  className="hover:text-[#D4B475] cursor-pointer"
+                >
+                  دورة نور البيان في التأسيس
                 </button>
               </li>
               <li>
-                <button type="button" onClick={() => navigate('register')} className="hover:text-[#D4B475] cursor-pointer">
+                <button
+                  type="button"
+                  onClick={() => navigate('course-detail', 'tuhfat-alatfal')}
+                  className="hover:text-[#D4B475] cursor-pointer"
+                >
+                  شرح متن تحفة الأطفال
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => navigate('course-detail', 'tajweed-correction')}
+                  className="hover:text-[#D4B475] cursor-pointer"
+                >
+                  حلقات تصحيح التلاوة والتجويد
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => navigate('register')}
+                  className="hover:text-[#D4B475] cursor-pointer"
+                >
                   تسجيل طالب جديد
                 </button>
               </li>
               <li>
-                <button type="button" onClick={() => navigate('student-dashboard')} className="hover:text-[#D4B475] cursor-pointer">
-                  لوحة متابعة الطالب
+                <button
+                  type="button"
+                  onClick={() => openEnrollmentDrawer('noor-albayan')}
+                  className="hover:text-[#D4B475] cursor-pointer"
+                >
+                  تقديم طلب الالتحاق بدورة
                 </button>
               </li>
-              <li>
-                <button type="button" onClick={() => navigate('teacher-dashboard')} className="hover:text-[#D4B475] cursor-pointer">
-                  لوحة المعلم
-                </button>
-              </li>
-              {(auth?.role === 'super_admin' || auth?.role === 'admin') && (
-                <li>
-                  <button type="button" onClick={() => navigate('admin-dashboard')} className="hover:text-[#D4B475] cursor-pointer">
-                    لوحة الإدارة والتنسيق
-                  </button>
-                </li>
-              )}
             </ul>
           </div>
 

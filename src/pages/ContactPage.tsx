@@ -1,46 +1,51 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Clock, MessageCircle, Send } from 'lucide-react';
-import { useAcademy } from '../context/AcademyContext';
 import { FaqAccordion } from '../components/FaqAccordion';
 import { RubElHizbIcon } from '../components/GeometricOrnament';
 
+import { useAcademy } from '../context/AcademyContext';
+
 export const ContactPage: React.FC = () => {
-  const { firebaseUser, auth, signInWithGoogle, submitInquiry } = useAcademy();
-  const [name, setName] = useState(auth?.name ?? '');
-  const [contactInfo, setContactInfo] = useState(auth?.email ?? '');
+  const { submitInquiry } = useAcademy();
+  const [name, setName] = useState('');
+  const [contactInfo, setContactInfo] = useState('');
+  const [phone, setPhone] = useState('');
   const [topic, setTopic] = useState('استفسار عن الدورات');
   const [message, setMessage] = useState('');
-  const [sent, setSent] = useState(false);
   const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
   const [error, setError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firebaseUser || !firebaseUser.emailVerified) {
-      setError('يرجى تسجيل الدخول بحساب مفعّل لإرسال رسالة محفوظة في لوحة الإدارة.');
-      return;
-    }
     if (!name.trim() || !contactInfo.trim() || message.trim().length < 5) {
-      setError('يرجى كتابة الاسم ووسيلة التواصل ونص رسالة لا يقل عن 5 أحرف.');
+      setError('يرجى كتابة الاسم والبريد الإلكتروني ونص رسالة لا يقل عن 5 أحرف.');
       return;
     }
     setError('');
     setSending(true);
-    try {
-      await submitInquiry({
-        name: name.trim(),
-        contactInfo: contactInfo.trim(),
-        topic,
-        message: message.trim(),
-      });
-      setSent(true);
-      setMessage('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر إرسال الرسالة.');
-    } finally {
-      setSending(false);
+    const res = await submitInquiry({
+      senderName: name.trim(),
+      senderEmail: contactInfo.trim(),
+      senderPhone: phone.trim(),
+      subject: topic,
+      message: message.trim(),
+    });
+    setSending(false);
+    if (!res.ok) {
+      setError(res.error || 'تعذر حفظ الرسالة.');
+      return;
     }
+    setSent(true);
   };
+
+  const whatsappMessageUrl = `https://wa.me/201272118488?text=${encodeURIComponent(
+    `السلام عليكم، استفسار لأكاديمية اقرأ ورتّل:\n` +
+      `- الاسم: ${name.trim()}\n` +
+      `- البريد: ${contactInfo.trim()}\n` +
+      `- الموضوع: ${topic}\n` +
+      `- الرسالة: ${message.trim()}`
+  )}`;
 
   return (
     <div className="py-12 sm:py-16">
@@ -55,7 +60,7 @@ export const ContactPage: React.FC = () => {
               تواصل مع إدارة اقرأ ورتّل
             </h1>
             <p className="text-base leading-7 text-[#4B5851]">
-              سواء كنت تبحث عن استشارة لتحديد الدورة الأنسب لك أو لابنك، أو لديك استفسار حول المواعيد أو طلبات المعلمين، يسعدنا تواصلك.
+              سواء كنت تبحث عن استشارة لتحديد الدورة الأنسب لك أو لابنك، أو لديك استفسار حول المواعيد أو الدورات، يسعدنا تواصلك.
             </p>
 
             <div className="p-6 bg-[#0D4A38] text-[#FAF7F0] rounded-2xl space-y-4">
@@ -94,36 +99,37 @@ export const ContactPage: React.FC = () => {
                 أرسل رسالة للإدارة
               </h2>
               <p className="text-sm text-[#4B5851] mb-6">
-                تُحفظ رسالتك في قاعدة البيانات وتظهر مباشرة في صندوق رسائل الإدارة.
+                اكتب تفاصيل استفسارك وأرسله مباشرة إلى فريق التنسيق عبر الواتساب.
               </p>
 
               {sent ? (
                 <div className="py-10 text-center space-y-4">
                   <CheckCircle2 className="w-12 h-12 text-[#0D4A38] mx-auto" />
-                  <h3 className="font-display text-2xl font-bold text-[#18201C]">تم استلام رسالتك</h3>
+                  <h3 className="font-display text-2xl font-bold text-[#18201C]">تم تجهيز رسالتك بنجاح</h3>
                   <p className="text-sm text-[#4B5851] max-w-md mx-auto leading-6">
-                    شكراً لتواصلك مع أكاديمية اقرأ ورتّل. سيقوم فريق التنسيق بمراجعة رسالتك والتواصل معك.
+                    اضغط على الزر أدناه لإرسال نص استفسارك مباشرة إلى فريق التنسيق عبر واتساب.
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => setSent(false)}
-                    className="px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
-                  >
-                    إرسال رسالة أخرى
-                  </button>
-                </div>
-              ) : !firebaseUser ? (
-                <div className="py-8 text-center space-y-4">
-                  <p className="text-sm text-[#4B5851] leading-7">
-                    لحماية صندوق رسائل الإدارة من الرسائل العشوائية، يرجى تسجيل الدخول بحساب Google لإرسال رسالتك، أو التواصل المباشر عبر واتساب.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => void signInWithGoogle()}
-                    className="px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] cursor-pointer"
-                  >
-                    تسجيل الدخول بحساب Google للمراسلة
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <a
+                      href={whatsappMessageUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628]"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                      <span>إرسال عبر واتساب</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSent(false);
+                        setMessage('');
+                      }}
+                      className="px-5 py-2.5 bg-[#F3EDE0] text-[#18201C] text-sm font-medium rounded-lg hover:bg-[#E2D9C5] cursor-pointer"
+                    >
+                      إرسال رسالة أخرى
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <form onSubmit={handleSubmit} className="space-y-4">
@@ -141,17 +147,31 @@ export const ContactPage: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">رقم الهاتف أو البريد</label>
+                      <label className="block text-sm font-medium text-[#18201C] mb-1.5">البريد الإلكتروني</label>
                       <input
-                        type="text"
+                        type="email"
                         required
+                        dir="ltr"
                         maxLength={150}
                         value={contactInfo}
                         onChange={(e) => setContactInfo(e.target.value)}
-                        placeholder="رقم واتساب أو بريد إلكتروني"
-                        className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm"
+                        placeholder="name@example.com"
+                        className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
                       />
                     </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-[#18201C] mb-1.5">رقم الهاتف / واتساب (اختياري)</label>
+                    <input
+                      type="tel"
+                      dir="ltr"
+                      maxLength={40}
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="+20 1xxxxxxxxx"
+                      className="w-full px-3.5 py-2.5 bg-[#FAF7F0] border border-[#E2D9C5] rounded-lg text-sm text-left"
+                    />
                   </div>
 
                   <div>
@@ -186,10 +206,10 @@ export const ContactPage: React.FC = () => {
                   <button
                     type="submit"
                     disabled={sending}
-                    className="inline-flex items-center gap-2 px-6 py-3 bg-[#0D4A38] text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-2 px-6 py-3 bg-[#0D4A38] disabled:opacity-60 text-[#FAF7F0] text-sm font-medium rounded-lg hover:bg-[#083628] transition-colors cursor-pointer"
                   >
                     <Send className="w-4 h-4" />
-                    <span>{sending ? 'جاري الإرسال...' : 'إرسال الرسالة'}</span>
+                    <span>{sending ? 'جارٍ الإرسال...' : 'إرسال الرسالة'}</span>
                   </button>
                 </form>
               )}

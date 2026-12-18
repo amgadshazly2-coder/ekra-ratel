@@ -9,15 +9,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit",
-    "backup:auth": "tsx scripts/backup-and-cleanup-auth.ts",
-    "cleanup:legacy-auth": "tsx scripts/backup-and-cleanup-auth.ts --clean",
-    "init:super-admin": "tsx scripts/init-super-admin.ts",
-    "test:rules": "tsx firestore.rules.test.ts"
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@google/genai": "^2.4.0",
+    "@supabase/supabase-js": "^2.120.1",
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-react": "^6.1.1",
     "agora-rtc-sdk-ng": "^4.24.10",
@@ -25,8 +21,6 @@
     "dotenv": "^17.2.3",
     "eslint": "^10.17.0",
     "express": "^4.21.2",
-    "firebase": "^13.5.1",
-    "firebase-admin": "^14.7.0",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

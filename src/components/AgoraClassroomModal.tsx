@@ -33,11 +33,10 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { collection, doc, onSnapshot } from 'firebase/firestore';
 import { LESSON_ETIQUETTE } from '../data/academyData';
 import { QURAN_SURAHS } from '../data/quranData';
 import { useAcademy } from '../context/AcademyContext';
-import { db } from '../lib/firebase';
+import { getSupabaseClient } from '../lib/supabase';
 import {
   AgoraTokenResponse,
   LessonAttendanceRecord,
@@ -181,16 +180,11 @@ function getNetworkQualityText(q: NetworkQuality | null): {
 
 export const AgoraClassroomModal: React.FC = () => {
   const {
-    auth,
-    firebaseUser,
+    profile,
     activeClassroomLesson,
     closeClassroom,
     getClassroomToken,
-    startLiveLesson,
-    endLiveLesson,
-    updateParticipantPresence,
-    admitWaitingStudent,
-    markStudentAttendance,
+    reportAgoraUsageMinutes,
     agoraUsage,
     coursesCatalog,
   } = useAcademy();
@@ -205,7 +199,7 @@ export const AgoraClassroomModal: React.FC = () => {
   const isJoiningRef = useRef(false);
   const joinedChannelRef = useRef(false);
 
-  // Live Firestore states for this lesson
+  // Local states for this lesson
   const [liveLesson, setLiveLesson] = useState<LessonSession | null>(activeClassroomLesson);
   const [participants, setParticipants] = useState<LessonParticipant[]>([]);
   const [attendanceMap, setAttendanceMap] = useState<Record<string, LessonAttendanceRecord>>({});
@@ -253,86 +247,138 @@ export const AgoraClassroomModal: React.FC = () => {
   const [endingLesson, setEndingLesson] = useState(false);
 
   const lessonId = activeClassroomLesson?.id ?? '';
-  const isTeacher =
-    Boolean(auth && liveLesson) &&
-    (auth?.uid === liveLesson?.teacherId || auth?.role === 'teacher');
-  const isAdmin = auth?.role === 'super_admin' || auth?.role === 'admin';
-  const canControlLesson = Boolean(isTeacher || isAdmin);
+  const localParticipantId = profile?.id || activeClassroomLesson?.teacherId || 'participant_local';
+  const participantName = profile?.full_name || liveLesson?.teacherName || 'المشارك';
+  const isTeacher = profile?.role === 'teacher';
+  const isAdmin = false;
+  const canControlLesson = isTeacher;
 
-  // Sync live lesson, participants, and attendance subcollections from Firestore
+  // Sync active classroom lesson & subscribe to Supabase Realtime Postgres Changes
   useEffect(() => {
-    if (!lessonId || !firebaseUser) return;
+    if (!lessonId) return;
     setLiveLesson(activeClassroomLesson);
+    setParticipants([]);
+    setAttendanceMap({});
 
-    const unsubLesson = onSnapshot(doc(db, 'lessons', lessonId), (snap) => {
-      if (snap.exists()) {
-        const d = snap.data();
-        setLiveLesson((prev) => ({
-          ...(prev || activeClassroomLesson!),
-          id: snap.id,
-          enrollmentId: d.enrollmentId,
-          studentId: d.studentId,
-          studentIds: Array.isArray(d.studentIds) ? d.studentIds : [d.studentId],
-          studentName: d.studentName,
-          teacherId: d.teacherId,
-          teacherName: d.teacherName,
-          courseId: d.courseId,
-          lessonType: d.lessonType ?? 'one_to_one',
-          agoraChannel: d.agoraChannel ?? `iqra_${snap.id}`,
-          lessonTitle: d.lessonTitle,
-          lessonNumber: d.lessonNumber,
-          dateLabel: d.dateLabel,
-          timeLabel: d.timeLabel,
-          status: d.status,
-          attendanceStatus: d.attendanceStatus,
-          durationMinutes: d.durationMinutes,
-          tajweedNote: d.tajweedNote,
-          nextAssignment: d.nextAssignment,
-          evaluationScore: d.evaluationScore,
-        }));
+    let active = true;
+    let cleanupChannel: (() => void) | null = null;
+
+    const connectRealtime = async () => {
+      const supabase = await getSupabaseClient();
+      if (!supabase || !active) return;
+
+      const [partRes, attRes] = await Promise.all([
+        supabase.from('lesson_participants').select('*').eq('lesson_id', lessonId),
+        supabase.from('lesson_attendance').select('*').eq('lesson_id', lessonId),
+      ]);
+
+      if (active && partRes.data) {
+        setParticipants(
+          partRes.data.map((p) => ({
+            uid: String(p.user_id),
+            displayName: String(p.display_name),
+            role: String(p.role || '').trim().toLowerCase() === 'teacher' ? 'teacher' : 'student',
+            state: p.state,
+            audioEnabled: Boolean(p.audio_enabled),
+            videoEnabled: Boolean(p.video_enabled),
+            screenSharing: Boolean(p.screen_sharing),
+            joinedAt: p.joined_at || undefined,
+            updatedAt: p.updated_at || undefined,
+          }))
+        );
       }
-    });
 
-    const unsubParts = onSnapshot(collection(db, 'lessons', lessonId, 'participants'), (snap) => {
-      const list: LessonParticipant[] = snap.docs.map((p) => {
-        const d = p.data();
-        return {
-          uid: d.uid ?? p.id,
-          displayName: d.displayName ?? 'مشارك',
-          role: d.role ?? 'student',
-          state: d.state ?? 'waiting',
-          audioEnabled: Boolean(d.audioEnabled),
-          videoEnabled: Boolean(d.videoEnabled),
-          screenSharing: Boolean(d.screenSharing),
-        };
-      });
-      setParticipants(list);
-    });
+      if (active && attRes.data) {
+        const nextMap: Record<string, LessonAttendanceRecord> = {};
+        for (const a of attRes.data) {
+          nextMap[String(a.student_id)] = {
+            lessonId: String(a.lesson_id),
+            studentId: String(a.student_id),
+            studentName: String(a.student_name),
+            enrollmentId: a.enrollment_id || undefined,
+            status: a.status,
+            durationMinutes: Number(a.duration_minutes) || 0,
+            teacherNote: a.teacher_note || undefined,
+            recordedByUid: String(a.recorded_by || ''),
+            joinedAt: a.joined_at || undefined,
+            leftAt: a.left_at || undefined,
+            updatedAt: a.updated_at || undefined,
+          };
+        }
+        setAttendanceMap(nextMap);
+      }
 
-    const unsubAtt = onSnapshot(collection(db, 'lessons', lessonId, 'attendance'), (snap) => {
-      const map: Record<string, LessonAttendanceRecord> = {};
-      snap.docs.forEach((a) => {
-        const d = a.data();
-        map[a.id] = {
-          lessonId: d.lessonId ?? lessonId,
-          studentId: d.studentId ?? a.id,
-          studentName: d.studentName ?? 'طالب',
-          enrollmentId: d.enrollmentId,
-          status: d.status ?? 'waiting',
-          durationMinutes: Number(d.durationMinutes ?? 0),
-          teacherNote: d.teacherNote,
-          recordedByUid: d.recordedByUid ?? '',
-        };
-      });
-      setAttendanceMap(map);
-    });
+      const channel = supabase
+        .channel(`lesson-room-${lessonId}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'lesson_participants', filter: `lesson_id=eq.${lessonId}` },
+          () => {
+            void supabase
+              .from('lesson_participants')
+              .select('*')
+              .eq('lesson_id', lessonId)
+              .then(({ data }) => {
+                if (!active || !data) return;
+                setParticipants(
+                  data.map((p) => ({
+                    uid: String(p.user_id),
+                    displayName: String(p.display_name),
+                    role: String(p.role || '').trim().toLowerCase() === 'teacher' ? 'teacher' : 'student',
+                    state: p.state,
+                    audioEnabled: Boolean(p.audio_enabled),
+                    videoEnabled: Boolean(p.video_enabled),
+                    screenSharing: Boolean(p.screen_sharing),
+                    joinedAt: p.joined_at || undefined,
+                    updatedAt: p.updated_at || undefined,
+                  }))
+                );
+              });
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'lesson_attendance', filter: `lesson_id=eq.${lessonId}` },
+          () => {
+            void supabase
+              .from('lesson_attendance')
+              .select('*')
+              .eq('lesson_id', lessonId)
+              .then(({ data }) => {
+                if (!active || !data) return;
+                const nextMap: Record<string, LessonAttendanceRecord> = {};
+                for (const a of data) {
+                  nextMap[String(a.student_id)] = {
+                    lessonId: String(a.lesson_id),
+                    studentId: String(a.student_id),
+                    studentName: String(a.student_name),
+                    enrollmentId: a.enrollment_id || undefined,
+                    status: a.status,
+                    durationMinutes: Number(a.duration_minutes) || 0,
+                    teacherNote: a.teacher_note || undefined,
+                    recordedByUid: String(a.recorded_by || ''),
+                    joinedAt: a.joined_at || undefined,
+                    leftAt: a.left_at || undefined,
+                    updatedAt: a.updated_at || undefined,
+                  };
+                }
+                setAttendanceMap(nextMap);
+              });
+          }
+        )
+        .subscribe();
 
-    return () => {
-      unsubLesson();
-      unsubParts();
-      unsubAtt();
+      cleanupChannel = () => {
+        void supabase.removeChannel(channel);
+      };
     };
-  }, [lessonId, firebaseUser, activeClassroomLesson]);
+
+    void connectRealtime();
+    return () => {
+      active = false;
+      if (cleanupChannel) cleanupChannel();
+    };
+  }, [lessonId, activeClassroomLesson]);
 
   // Initialize local camera/mic preview & device list on open
   useEffect(() => {
@@ -398,16 +444,6 @@ export const AgoraClassroomModal: React.FC = () => {
     };
 
     void initDevicesAndPreview();
-
-    // Sync student initial waiting-room presence
-    if (auth && auth.role === 'student') {
-      void updateParticipantPresence(lessonId, {
-        state: 'waiting',
-        audioEnabled: true,
-        videoEnabled: true,
-        screenSharing: false,
-      });
-    }
 
     return () => {
       active = false;
@@ -499,17 +535,8 @@ export const AgoraClassroomModal: React.FC = () => {
       setRemoteUsers([]);
       setScreenSharing(false);
       setConnState('DISCONNECTED');
-
-      if (markLeft && lessonId) {
-        await updateParticipantPresence(lessonId, {
-          state: 'left',
-          audioEnabled: false,
-          videoEnabled: false,
-          screenSharing: false,
-        });
-      }
     },
-    [lessonId, updateParticipantPresence]
+    []
   );
 
   // Automatic cleanup if modal unmounts unexpectedly
@@ -528,18 +555,22 @@ export const AgoraClassroomModal: React.FC = () => {
   };
 
   const joinAgoraChannel = useCallback(async () => {
-    if (!lessonId || !auth || isJoiningRef.current || joinedChannelRef.current) return;
+    if (!lessonId || isJoiningRef.current || joinedChannelRef.current) return;
     isJoiningRef.current = true;
     setPhase('joining');
     setClassroomError(null);
 
     try {
-      // Teacher starts the live lesson in Firestore so waiting students are cleared server-side
       if (canControlLesson && liveLesson?.status === 'scheduled') {
-        await startLiveLesson(lessonId);
+        setLiveLesson((prev) => (prev ? { ...prev, status: 'in_progress' } : prev));
       }
 
-      const tokenRes = await getClassroomToken(lessonId, 'main');
+      const tokenRes = await getClassroomToken(lessonId, 'main', {
+        channelName: liveLesson?.agoraChannel,
+        participantId: localParticipantId,
+        roleInLesson: 'teacher',
+        lessonType: liveLesson?.lessonType,
+      });
       setTokenMeta(tokenRes);
 
       const client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
@@ -613,13 +644,6 @@ export const AgoraClassroomModal: React.FC = () => {
 
       syncUsers();
       setPhase('live');
-
-      await updateParticipantPresence(lessonId, {
-        state: 'in_room',
-        audioEnabled: micEnabled && Boolean(localAudioTrackRef.current),
-        videoEnabled: camEnabled && Boolean(localVideoTrackRef.current),
-        screenSharing: false,
-      });
     } catch (err) {
       const typed = err as Error & { code?: string };
       setClassroomError({
@@ -638,37 +662,14 @@ export const AgoraClassroomModal: React.FC = () => {
     }
   }, [
     lessonId,
-    auth,
+    localParticipantId,
     canControlLesson,
+    liveLesson?.agoraChannel,
+    liveLesson?.lessonType,
     liveLesson?.status,
-    startLiveLesson,
     getClassroomToken,
     micEnabled,
     camEnabled,
-    updateParticipantPresence,
-  ]);
-
-  // If teacher explicitly admits a student from the waiting queue while lesson is in_progress
-  const myParticipantRecord = participants.find((p) => p.uid === auth?.uid);
-  useEffect(() => {
-    if (
-      auth?.role === 'student' &&
-      phase === 'lobby' &&
-      liveLesson?.status === 'in_progress' &&
-      myParticipantRecord?.state === 'in_room' &&
-      !isJoiningRef.current &&
-      !joinedChannelRef.current &&
-      !classroomError
-    ) {
-      void joinAgoraChannel();
-    }
-  }, [
-    auth?.role,
-    phase,
-    liveLesson?.status,
-    myParticipantRecord?.state,
-    classroomError,
-    joinAgoraChannel,
   ]);
 
   const handleToggleMic = async () => {
@@ -684,14 +685,6 @@ export const AgoraClassroomModal: React.FC = () => {
       }
     }
     setMicEnabled(next);
-    if (lessonId) {
-      void updateParticipantPresence(lessonId, {
-        state: phase === 'live' ? 'in_room' : 'waiting',
-        audioEnabled: next,
-        videoEnabled: camEnabled,
-        screenSharing,
-      });
-    }
   };
 
   const handleToggleCam = async () => {
@@ -707,14 +700,6 @@ export const AgoraClassroomModal: React.FC = () => {
       }
     }
     setCamEnabled(next);
-    if (lessonId) {
-      void updateParticipantPresence(lessonId, {
-        state: phase === 'live' ? 'in_room' : 'waiting',
-        audioEnabled: micEnabled,
-        videoEnabled: next,
-        screenSharing,
-      });
-    }
   };
 
   const handleSwitchCamera = async (deviceId: string) => {
@@ -751,16 +736,8 @@ export const AgoraClassroomModal: React.FC = () => {
       }
     } finally {
       setScreenSharing(false);
-      if (lessonId) {
-        void updateParticipantPresence(lessonId, {
-          state: phase === 'live' ? 'in_room' : 'waiting',
-          audioEnabled: micEnabled,
-          videoEnabled: camEnabled,
-          screenSharing: false,
-        });
-      }
     }
-  }, [lessonId, phase, micEnabled, camEnabled, updateParticipantPresence]);
+  }, []);
 
   const handleToggleScreenShare = async () => {
     if (screenSharing) {
@@ -781,7 +758,12 @@ export const AgoraClassroomModal: React.FC = () => {
       screenAudioTrackRef.current = audioTrack;
       setScreenVideoTrackState(videoTrack);
 
-      const screenToken = await getClassroomToken(lessonId, 'screen');
+      const screenToken = await getClassroomToken(lessonId, 'screen', {
+        channelName: liveLesson?.agoraChannel,
+        participantId: localParticipantId,
+        roleInLesson: 'teacher',
+        lessonType: liveLesson?.lessonType,
+      });
       const sClient = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' });
       screenClientRef.current = sClient;
 
@@ -798,12 +780,6 @@ export const AgoraClassroomModal: React.FC = () => {
       await sClient.publish(audioTrack ? [videoTrack, audioTrack] : [videoTrack]);
 
       setScreenSharing(true);
-      void updateParticipantPresence(lessonId, {
-        state: 'in_room',
-        audioEnabled: micEnabled,
-        videoEnabled: camEnabled,
-        screenSharing: true,
-      });
     } catch {
       await stopScreenShare();
     }
@@ -860,21 +836,7 @@ export const AgoraClassroomModal: React.FC = () => {
     setEndingLesson(true);
     try {
       const computedMinutes = Math.max(1, Math.round(elapsedSeconds / 60));
-      const entries = Object.entries(studentAttendanceDraft).map(([sid, item]) => ({
-        studentId: sid,
-        studentName: item.name,
-        enrollmentId: sid === liveLesson.studentId ? liveLesson.enrollmentId : undefined,
-        status: item.status,
-        teacherNote: item.note,
-      }));
-      await endLiveLesson({
-        lessonId: liveLesson.id,
-        durationMinutes: computedMinutes,
-        attendanceEntries: entries,
-        tajweedNote: tajweedNote.trim() || 'تمت الحلقة مع ضبط المخارج وأحكام التلاوة.',
-        nextAssignment: nextAssignment.trim() || 'مراجعة المقطع المقرر مع التكرار.',
-        evaluationScore,
-      });
+      await reportAgoraUsageMinutes(liveLesson.id, computedMinutes, true);
       setShowEndDialog(false);
       await handleLeaveAndClose();
     } finally {
@@ -897,7 +859,7 @@ export const AgoraClassroomModal: React.FC = () => {
       ? {
           kind: 'local' as const,
           track: screenVideoTrackState,
-          ownerName: auth?.name || 'أنت',
+          ownerName: participantName,
         }
       : remoteScreenUsers[0]
       ? {
@@ -936,7 +898,7 @@ export const AgoraClassroomModal: React.FC = () => {
       }
     : null);
 
-  if (!activeClassroomLesson || !liveLesson || !auth) return null;
+  if (!activeClassroomLesson || !liveLesson) return null;
 
   const canStudentEnterNow =
     canControlLesson || liveLesson.status === 'in_progress';
@@ -1088,7 +1050,7 @@ export const AgoraClassroomModal: React.FC = () => {
                 <div className="aspect-video w-full">
                   <AgoraVideoTile
                     track={localVideoTrackState}
-                    displayName={auth.name}
+                    displayName={participantName}
                     roleLabel={isTeacher ? 'المعلم' : isAdmin ? 'مشرف' : 'طالب'}
                     audioEnabled={micEnabled}
                     videoEnabled={camEnabled}
@@ -1320,7 +1282,7 @@ export const AgoraClassroomModal: React.FC = () => {
                   <div className="lg:col-span-3 flex lg:flex-col gap-3 overflow-auto">
                     <AgoraVideoTile
                       track={localVideoTrackState}
-                      displayName={auth.name}
+                      displayName={participantName}
                       roleLabel={isTeacher ? 'المعلم' : isAdmin ? 'مشرف' : 'طالب'}
                       audioEnabled={micEnabled}
                       videoEnabled={camEnabled}
@@ -1384,7 +1346,7 @@ export const AgoraClassroomModal: React.FC = () => {
                   {/* Local Participant Tile */}
                   <AgoraVideoTile
                     track={localVideoTrackState}
-                    displayName={auth.name}
+                    displayName={participantName}
                     roleLabel={isTeacher ? 'المعلم' : isAdmin ? 'مشرف' : 'طالب'}
                     audioEnabled={micEnabled}
                     videoEnabled={camEnabled}
@@ -1434,7 +1396,13 @@ export const AgoraClassroomModal: React.FC = () => {
                           <span className="text-xs font-semibold truncate">{ws.displayName}</span>
                           <button
                             type="button"
-                            onClick={() => void admitWaitingStudent(liveLesson.id, ws.uid)}
+                            onClick={() =>
+                              setParticipants((prev) =>
+                                prev.map((part) =>
+                                  part.uid === ws.uid ? { ...part, state: 'in_room' } : part
+                                )
+                              )
+                            }
                             className="px-2.5 py-1 rounded bg-[#0D4A38] text-[#FAF7F0] text-[11px] font-medium hover:bg-[#083628] cursor-pointer shrink-0"
                           >
                             سماح بالدخول
@@ -1464,13 +1432,7 @@ export const AgoraClassroomModal: React.FC = () => {
                                   {p.displayName}
                                 </p>
                                 <p className="text-[11px] text-[#4B5851]">
-                                  {p.role === 'teacher'
-                                    ? 'معلم'
-                                    : p.role === 'super_admin'
-                                    ? 'المدير العام'
-                                    : p.role === 'admin'
-                                    ? 'مدير'
-                                    : 'طالب'}{' '}
+                                  {p.role === 'teacher' ? 'معلم' : 'طالب'}{' '}
                                   ·{' '}
                                   {p.state === 'in_room'
                                     ? 'داخل الغرفة'
@@ -1509,16 +1471,21 @@ export const AgoraClassroomModal: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      void markStudentAttendance(liveLesson.id, {
-                                        studentId: p.uid,
-                                        studentName: p.displayName,
-                                        enrollmentId:
-                                          p.uid === liveLesson.studentId
-                                            ? liveLesson.enrollmentId
-                                            : undefined,
-                                        status: 'present',
-                                        durationMinutes: Math.max(1, Math.round(elapsedSeconds / 60)),
-                                      })
+                                      setAttendanceMap((prev) => ({
+                                        ...prev,
+                                        [p.uid]: {
+                                          lessonId: liveLesson.id,
+                                          studentId: p.uid,
+                                          studentName: p.displayName,
+                                          enrollmentId:
+                                            p.uid === liveLesson.studentId
+                                              ? liveLesson.enrollmentId
+                                              : undefined,
+                                          status: 'present',
+                                          durationMinutes: Math.max(1, Math.round(elapsedSeconds / 60)),
+                                          recordedByUid: localParticipantId,
+                                        },
+                                      }))
                                     }
                                     className="px-2 py-1 rounded bg-[#0D4A38] text-[#FAF7F0] text-[11px] cursor-pointer"
                                   >
@@ -1527,16 +1494,21 @@ export const AgoraClassroomModal: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      void markStudentAttendance(liveLesson.id, {
-                                        studentId: p.uid,
-                                        studentName: p.displayName,
-                                        enrollmentId:
-                                          p.uid === liveLesson.studentId
-                                            ? liveLesson.enrollmentId
-                                            : undefined,
-                                        status: 'absent',
-                                        durationMinutes: 0,
-                                      })
+                                      setAttendanceMap((prev) => ({
+                                        ...prev,
+                                        [p.uid]: {
+                                          lessonId: liveLesson.id,
+                                          studentId: p.uid,
+                                          studentName: p.displayName,
+                                          enrollmentId:
+                                            p.uid === liveLesson.studentId
+                                              ? liveLesson.enrollmentId
+                                              : undefined,
+                                          status: 'absent',
+                                          durationMinutes: 0,
+                                          recordedByUid: localParticipantId,
+                                        },
+                                      }))
                                     }
                                     className="px-2 py-1 rounded border border-[#E2D9C5] text-[#8F2D2D] text-[11px] cursor-pointer"
                                   >
@@ -1772,7 +1744,7 @@ export const AgoraClassroomModal: React.FC = () => {
           >
             <div className="px-6 py-4 bg-[#0D4A38] text-[#FAF7F0] flex items-center justify-between">
               <div>
-                <p className="text-xs text-[#D4B475]">إغلاق وتوثيق الحصة في Firestore</p>
+                <p className="text-xs text-[#D4B475]">إنهاء وتلخيص الحصة المباشرة</p>
                 <h3 className="font-display text-xl font-bold">{liveLesson.lessonTitle}</h3>
               </div>
               <button
