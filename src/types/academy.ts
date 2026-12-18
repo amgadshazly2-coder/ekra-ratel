@@ -230,19 +230,21 @@ export interface CourseAccessGrant {
   updatedAt?: string;
 }
 
-export type CourseMaterialKind = 'lesson_guide' | 'pdf_resource' | 'audio_drill' | 'assignment';
+export type CourseMaterialKind = 'lesson_guide' | 'audio_drill' | 'assignment' | 'quran_track';
 
 export interface CourseRestrictedMaterial {
   id: string;
   courseId: CourseId;
   title: string;
-  moduleNumber: string;
-  kind: CourseMaterialKind;
-  content: string;
+  lessonOrder: number;
+  materialType: CourseMaterialKind;
+  summary: string;
   resourceUrl?: string;
-  sortOrder: number;
+  quranSurahNumber?: number;
+  quranFromAyah?: number;
+  quranToAyah?: number;
+  published: boolean;
   updatedByUid: string;
-  createdAt?: string;
   updatedAt?: string;
 }
 

@@ -172,9 +172,9 @@ export const CoursesPage: React.FC = () => {
 
 const MATERIAL_KIND_LABELS: Record<CourseMaterialKind, string> = {
   lesson_guide: 'دليل الحصة والمنهج',
-  pdf_resource: 'مذكرة / ملف تعليمي',
   audio_drill: 'تدريب وتوجيه صوتي',
   assignment: 'واجب وتدريب عملي',
+  quran_track: 'ورد ومقاطع قرآنية',
 };
 
 export const CourseDetailPage: React.FC = () => {
@@ -400,12 +400,12 @@ export const CourseDetailPage: React.FC = () => {
                     <span className="inline-flex items-center gap-1.5 font-semibold text-[#B88E44]">
                       <FileText className="w-3.5 h-3.5" />
                       <span>
-                        المحور {mat.moduleNumber} · {MATERIAL_KIND_LABELS[mat.kind]}
+                        الدرس {mat.lessonOrder} · {MATERIAL_KIND_LABELS[mat.materialType]}
                       </span>
                     </span>
                   </div>
                   <h3 className="text-base font-bold text-[#0D4A38]">{mat.title}</h3>
-                  <p className="text-sm leading-7 text-[#4B5851]">{mat.content}</p>
+                  <p className="text-sm leading-7 text-[#4B5851]">{mat.summary}</p>
                   {mat.resourceUrl && /^https:\/\//i.test(mat.resourceUrl) && (
                     <a
                       href={mat.resourceUrl}

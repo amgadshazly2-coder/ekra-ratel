@@ -328,10 +328,10 @@ export interface StarterCourseMaterialTemplate {
   id: string;
   courseId: CourseId;
   title: string;
-  moduleNumber: string;
-  kind: CourseMaterialKind;
-  content: string;
-  sortOrder: number;
+  lessonOrder: number;
+  materialType: CourseMaterialKind;
+  summary: string;
+  published: boolean;
 }
 
 export const DEFAULT_COURSE_MATERIALS: Record<CourseId, StarterCourseMaterialTemplate[]> = {
@@ -340,31 +340,31 @@ export const DEFAULT_COURSE_MATERIALS: Record<CourseId, StarterCourseMaterialTem
       id: 'mat_noor_01',
       courseId: 'noor-albayan',
       title: 'خريطة المخارج والحركات القصيرة (الدرس 1 - 3)',
-      moduleNumber: '01',
-      kind: 'lesson_guide',
-      content:
+      lessonOrder: 1,
+      materialType: 'lesson_guide',
+      summary:
         'تدريب يومي على نطق الحروف بالفتحة والكسرة والضمة دون إمالة، مع التمييز الصوتي بين المفخم والمرقق (ق/ك، ط/ت، ض/د).',
-      sortOrder: 1,
+      published: true,
     },
     {
       id: 'mat_noor_02',
       courseId: 'noor-albayan',
       title: 'مذكرة المدود الطبيعية والتنوين والسكون',
-      moduleNumber: '02',
-      kind: 'assignment',
-      content:
+      lessonOrder: 2,
+      materialType: 'assignment',
+      summary:
         'تطبيق عملي على استخراج المد بالألف والواو والياء بمقدار حركتين، ونطق الحرف الساكن مع الحرف المتحرك قبله من أمثلة قصار السور.',
-      sortOrder: 2,
+      published: true,
     },
     {
       id: 'mat_noor_03',
       courseId: 'noor-albayan',
       title: 'بطاقات التشديد واللام القمرية والشمسية',
-      moduleNumber: '03',
-      kind: 'audio_drill',
-      content:
+      lessonOrder: 3,
+      materialType: 'audio_drill',
+      summary:
         'قراءة جهرية مسموعة للكلمات المشددة وهمزة الوصل مع مراعاة عدم قلقلة الساكن غير المقلقل.',
-      sortOrder: 3,
+      published: true,
     },
   ],
   'tuhfat-alatfal': [
@@ -372,31 +372,31 @@ export const DEFAULT_COURSE_MATERIALS: Record<CourseId, StarterCourseMaterialTem
       id: 'mat_tuhfat_01',
       courseId: 'tuhfat-alatfal',
       title: 'شرح وحفظ أبيات النون الساكنة والتنوين',
-      moduleNumber: '01',
-      kind: 'lesson_guide',
-      content:
+      lessonOrder: 1,
+      materialType: 'lesson_guide',
+      summary:
         'حفظ الأبيات من (للنون إن تسكن وللتنوين...) إلى الإخفاء الحقيقي، مع استخراج 10 أمثلة تطبيقية من سورة النبأ والنازعات.',
-      sortOrder: 1,
+      published: true,
     },
     {
       id: 'mat_tuhfat_02',
       courseId: 'tuhfat-alatfal',
       title: 'أحكام الميم الساكنة والنون والميم المشددتين',
-      moduleNumber: '02',
-      kind: 'assignment',
-      content:
+      lessonOrder: 2,
+      materialType: 'assignment',
+      summary:
         'تطبيق زمن الغنة حركتين في النون والميم المشددتين، والمقارنة بين الإخفاء الشفوي وإدغام المثلين الصغير.',
-      sortOrder: 2,
+      published: true,
     },
     {
       id: 'mat_tuhfat_03',
       courseId: 'tuhfat-alatfal',
       title: 'جدول المدود الأصلية والفرعية والمد اللازم',
-      moduleNumber: '04',
-      kind: 'pdf_resource',
-      content:
+      lessonOrder: 3,
+      materialType: 'quran_track',
+      summary:
         'ملخص مقادير المدود (2، 4، 5، 6 حركات) مع تدريبات المد اللازم الكلمي المثقل والمخفف وفواتح السور.',
-      sortOrder: 3,
+      published: true,
     },
   ],
   'tajweed-correction': [
@@ -404,31 +404,31 @@ export const DEFAULT_COURSE_MATERIALS: Record<CourseId, StarterCourseMaterialTem
       id: 'mat_tajweed_01',
       courseId: 'tajweed-correction',
       title: 'خطة تشخيص المخارج والصفات وتحرير اللحن الخفي',
-      moduleNumber: '01',
-      kind: 'lesson_guide',
-      content:
+      lessonOrder: 1,
+      materialType: 'lesson_guide',
+      summary:
         'تقييم فردي لمخارج الحروف اللسانية والحلقية مع ضبط مراتب التفخيم الخمس والترقيق المستمر.',
-      sortOrder: 1,
+      published: true,
     },
     {
       id: 'mat_tajweed_02',
       courseId: 'tajweed-correction',
       title: 'تدريبات الراءات واللامات وأزمنة الغنن المتصلة',
-      moduleNumber: '02',
-      kind: 'audio_drill',
-      content:
+      lessonOrder: 2,
+      materialType: 'audio_drill',
+      summary:
         'تلاوة مقاطع متصلة من سور التسميع المقررة لضبط تساوي أزمنة الغنن وتفخيم وترقيق الراء وصلاً ووقفاً.',
-      sortOrder: 2,
+      published: true,
     },
     {
       id: 'mat_tajweed_03',
       courseId: 'tajweed-correction',
       title: 'ضوابط الوقف والابتداء وتلاوة الورد الأسبوعي',
-      moduleNumber: '03',
-      kind: 'assignment',
-      content:
+      lessonOrder: 3,
+      materialType: 'assignment',
+      summary:
         'مراجعة علامات الوقف في المصحف الشريف (م، قلى، صلى، ج) وإعداد ورد التسميع الأسبوعي قبل الحصة.',
-      sortOrder: 3,
+      published: true,
     },
   ],
 };
